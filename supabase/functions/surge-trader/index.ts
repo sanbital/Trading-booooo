@@ -1,9 +1,10 @@
 import { runLocked } from "./engine.mjs";
-import { futuresFlow, scanJointSurges, upbitFlow } from "./models.mjs";
+import { futuresFlow, scanSurges, upbitFlow } from "./models.mjs";
 import { POLICY } from "./risk.mjs";
 import { createVenue, GATEWAY_BUILD, STRATEGY } from "./venue.mjs";
 
 const FIVE_MINUTES = 300_000;
+const ENTRY_MODEL = "INDEPENDENT_SURGE_V1";
 const env = (name: string) => Deno.env.get(name);
 
 function json(body: Record<string, unknown>, status = 200) {
@@ -130,10 +131,15 @@ async function preflight() {
   }, recorded ? 200 : ready ? 503 : 409);
 }
 
-async function withLease(candidates: unknown[] | null) {
+async function withLease(candidates: unknown[] | null, signalExpiresAt = 0) {
   const token = crypto.randomUUID();
   const tokenArg = { p_token: token };
-  const state = await rpc("take_lease", tokenArg);
+  const waitUntil = Math.min(signalExpiresAt, Date.now() + 8000);
+  let state = await rpc("take_lease", tokenArg);
+  while (!state && Date.now() + 500 < waitUntil) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    state = await rpc("take_lease", tokenArg);
+  }
   if (!state) return json({ ok: true, strategy: STRATEGY, outcome: "PAUSED_OR_BUSY" });
   try {
     const result = await runLocked({
@@ -159,7 +165,7 @@ Deno.serve(async (req) => {
   if (req.method === "GET") {
     try {
       const running = await rpc("can_run") === true;
-      return json({ ok: true, strategy: STRATEGY, paused: !running, policy: POLICY });
+      return json({ ok: true, strategy: STRATEGY, entry_model: ENTRY_MODEL, paused: !running, policy: POLICY });
     } catch {
       return json({ ok: false, strategy: STRATEGY, paused: true }, 503);
     }
@@ -176,16 +182,21 @@ Deno.serve(async (req) => {
       return json({ ok: true, strategy: STRATEGY, outcome: "PAUSED" });
     }
     if (body.mode === "tick") return await withLease(null);
+    const venue = body.venue;
+    if (venue !== "upbit" && venue !== "binance_futures") return json({ ok: false, error: "UNKNOWN_VENUE" }, 400);
     const closeMs = Math.floor(Date.now() / FIVE_MINUTES) * FIVE_MINUTES;
     const delay = closeMs + 2800 - Date.now();
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-    if (await rpc("claim_scan", { p_close_ms: closeMs }) !== true) {
+    if (await rpc("claim_venue_scan", { p_close_ms: closeMs, p_venue: venue }) !== true) {
       return json({ ok: true, strategy: STRATEGY, outcome: "SCAN_NOT_CLAIMED" });
     }
-    const { candidates, coverage } = await scanJointSurges({ closeMs });
-    console.info(JSON.stringify({ strategy: STRATEGY, closeMs, coverage, qualified: candidates.length }));
-    if (!candidates.length) return json({ ok: true, strategy: STRATEGY, coverage, qualified: 0 });
-    return await withLease(candidates);
+    const { candidates, coverage } = await scanSurges({ venue, closeMs });
+    const summary = { ok: true, strategy: STRATEGY, entry_model: ENTRY_MODEL, venue, coverage, qualified: candidates.length };
+    console.info(JSON.stringify(summary));
+    if (!candidates.length) return json(summary);
+    const outcome = await withLease(candidates, Math.min(...candidates.map((candidate) => candidate.expiresAtMs)));
+    const execution = await outcome.json();
+    return json({ ...summary, ...execution }, outcome.status);
   } catch (error) {
     console.error(error instanceof Error ? error.name : "SURGE_RUNTIME_ERROR");
     return json({ ok: false, strategy: STRATEGY, error: "SURGE_RUNTIME_ERROR" }, 503);

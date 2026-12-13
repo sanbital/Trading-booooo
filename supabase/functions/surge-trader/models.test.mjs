@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { futuresFlow, marketPairs, scanJointSurges, upbitFlow } from "./models.mjs";
+import { futuresFlow, futuresMarkets, scanSurges, upbitFlow, upbitMarkets } from "./models.mjs";
 
 const CLOSE = Date.parse("2026-12-13T02:50:00Z");
 const NOW = CLOSE + 10_000;
@@ -25,18 +25,21 @@ function upbitBars(market, move, latestQuote = 2_841_000_000) {
   });
 }
 
-function futuresBars(move) {
+function futuresBars(move, pulledBack = false) {
   return Array.from({ length: 66 }, (_, offset) => {
     const open = CLOSE - (66 - offset) * MINUTE;
     const recent = offset >= 61;
     const close = recent ? 100 * (1 + move) : 100;
     const quote = recent ? 60_000 : 10_000;
-    return [open, null, null, null, String(close), null, open + MINUTE - 1, String(quote),
+    const high = recent && pulledBack ? close * 1.02 : close * 1.001;
+    return [open, null, String(high), null, String(close), null, open + MINUTE - 1, String(quote),
       null, null, String(0.6 * quote)];
   });
 }
 
-function mockedExchange({ spotBookTimestamp = NOW, futureBookTimestamp = NOW } = {}) {
+const spotMoves = { "KRW-DATA": 0.0909, "KRW-CFX": 1.1489, "KRW-ONLYSPOT": 0.08, "KRW-BTC": 0 };
+const futuresMoves = { DATAIPUSDT: 0.0995, DATAUSDT: 0, CFXUSDT: 0.0198, ONLYFUTUSDT: 0.08, BADUSDT: 0.12 };
+function mock({ inaccessible = null, bookTimestamp = NOW } = {}) {
   const calls = [];
   const ok = (data) => Response.json(data);
   async function fetcher(href) {
@@ -44,16 +47,20 @@ function mockedExchange({ spotBookTimestamp = NOW, futureBookTimestamp = NOW } =
     const { pathname, searchParams } = url;
     const market = searchParams.get("market");
     const symbol = searchParams.get("symbol");
-    calls.push({ pathname, market, symbol, params: searchParams });
+    calls.push({ pathname, market, symbol, params: searchParams, host: url.hostname });
+    if (url.hostname === inaccessible) return Response.json({}, { status: 503 });
     switch (pathname) {
       case "/v1/market/all":
-        return ok([upbitMarket("BTC"), upbitMarket("DATA", "Data Network"), upbitMarket("CFX")]);
+        return ok([upbitMarket("BTC"), upbitMarket("DATA", "Data Network"),
+          upbitMarket("CFX"), upbitMarket("ONLYSPOT"), upbitMarket("WARN", "Warning", true)]);
+      case "/v1/ticker/all":
+        return ok(Object.keys(spotMoves).map((code) => ({ market: code, acc_trade_price_24h: 100_000_000 })));
       case "/fapi/v1/exchangeInfo":
-        return ok({ symbols: [futureMarket("BTC"), futureMarket("DATA"), futureMarket("DATAIP"), futureMarket("CFX")] });
+        return ok({ symbols: Object.keys(futuresMoves).map((code) => futureMarket(code.slice(0, -4))) });
       case "/fapi/v1/klines":
-        return ok(futuresBars(symbol === "DATAIPUSDT" ? 0.0995 : 0.0198));
+        return ok(futuresBars(futuresMoves[symbol], symbol === "BADUSDT"));
       case "/v1/candles/minutes/5":
-        return ok(upbitBars(market, market === "KRW-DATA" ? 0.0909 : 0));
+        return ok(upbitBars(market, spotMoves[market]));
       case "/v1/trades/ticks":
         return ok([
           { market, sequential_id: 3, timestamp: CLOSE + 10, trade_price: 110, trade_volume: 1, ask_bid: "ASK" },
@@ -61,10 +68,15 @@ function mockedExchange({ spotBookTimestamp = NOW, futureBookTimestamp = NOW } =
           { market, sequential_id: 1, timestamp: CLOSE - MINUTE - 100, trade_price: 110, trade_volume: 1, ask_bid: "ASK" },
         ]);
       case "/v1/orderbook":
-        return ok([{ market: "KRW-DATA", timestamp: spotBookTimestamp,
-          orderbook_units: [{ bid_price: 109.05, ask_price: 109.15, bid_size: 10, ask_size: 11 }] }]);
-      case "/fapi/v1/ticker/bookTicker":
-        return ok({ symbol, time: futureBookTimestamp, bidPrice: "109.94", askPrice: "109.95", bidQty: "20", askQty: "30" });
+        return ok(searchParams.get("markets").split(",").map((code) => {
+          const close = 100 * (1 + spotMoves[code]);
+          return { market: code, timestamp: bookTimestamp,
+            orderbook_units: [{ bid_price: close - 0.04, ask_price: close + 0.04, bid_size: 10, ask_size: 11 }] };
+        }));
+      case "/fapi/v1/ticker/bookTicker": {
+        const close = 100 * (1 + futuresMoves[symbol]);
+        return ok({ symbol, time: bookTimestamp, bidPrice: close - 0.04, askPrice: close + 0.04, bidQty: "20", askQty: "30" });
+      }
       default:
         assert.fail(`Unexpected market endpoint: ${pathname}`);
     }
@@ -72,19 +84,21 @@ function mockedExchange({ spotBookTimestamp = NOW, futureBookTimestamp = NOW } =
   return { fetcher, calls };
 }
 
-test("resolves DATAIP exactly and requires a live coin-margined-underlying USD-M contract", () => {
+test("normalizes common aliases without requiring a counterpart and respects gateway symbol support", () => {
   const upbit = [upbitMarket("DATA", "data network"), upbitMarket("CFX"), upbitMarket("XEC", "eCash"),
-    upbitMarket("SUS", "Suspended", true), upbitMarket("BTC"), upbitMarket("ABC")];
+    upbitMarket("SUS", "Suspended", true), upbitMarket("BTC"), upbitMarket("Z")];
   const symbols = [futureMarket("DATA"), futureMarket("DATAIP"), futureMarket("CFX"),
-    futureMarket("1000XEC", { status: "BREAK" }), futureMarket("SUS"), futureMarket("BTC"),
-    futureMarket("ABC", { underlyingType: "STOCK" })];
-  assert.deepEqual(marketPairs(upbit, { symbols }).map((row) => row.futuresSymbol), ["DATAIPUSDT", "CFXUSDT"]);
-  assert.deepEqual(marketPairs([upbitMarket("DATA", "Streamr")], { symbols }), []);
+    futureMarket("1000XEC", { status: "BREAK" }), futureMarket("BTC"), futureMarket("ABC", { underlyingType: "STOCK" }),
+    futureMarket("币币")];
+  assert.deepEqual(upbitMarkets(upbit).map((row) => row.asset), ["DATA", "CFX", "XEC", "BTC"]);
+  assert.deepEqual(futuresMarkets({ symbols }).map((row) => row.asset), ["FUTURES_DATA", "DATA", "CFX", "BTC"]);
+  assert.equal(upbitMarkets([upbitMarket("DATA", "Streamr")])[0].asset, "UPBIT_DATA");
 });
 
-test("futures expiry window and Upbit close reject missing critical data", () => {
+test("aligned candles reject missing critical rows and retain the local high", () => {
   const futures = futuresBars(0.0995);
   assert.equal(futuresFlow(futures, CLOSE).multiple, 6);
+  assert.ok(futuresFlow(futuresBars(0.1, true), CLOSE).retreat > 0.015);
   assert.equal(futuresFlow(futures.slice(1), CLOSE), null);
   const wrongClock = structuredClone(futures);
   wrongClock[65][6] += MINUTE;
@@ -93,41 +107,53 @@ test("futures expiry window and Upbit close reject missing critical data", () =>
   assert.equal(upbitFlow(spot, "KRW-DATA", CLOSE).quote, 2_841_000_000);
   assert.equal(upbitFlow(spot.slice(1), "KRW-DATA", CLOSE), null);
   assert.equal(upbitFlow([spot[0], ...spot.slice(2)], "KRW-DATA", CLOSE), null);
-  assert.ok(upbitFlow([spot[0], ...spot.slice(2)], "KRW-DATA", CLOSE, false));
 });
 
-test("selects DATA using aligned candles, prefetched futures and both fresh order books", async () => {
-  const { fetcher, calls } = mockedExchange();
-  const { candidates, coverage } = await scanJointSurges({ closeMs: CLOSE, nowMs: NOW, fetcher });
-  assert.equal(coverage.pairs, 2);
-  assert.equal(coverage.futuresKnown, 2);
-  assert.equal(coverage.futuresPrefilter, 1);
-  assert.equal(coverage.candleQualified, 1);
-  assert.equal(coverage.qualified, 1);
-  assert.equal(candidates[0].futuresSymbol, "DATAIPUSDT");
-  assert.equal(candidates[0].upbitMarket, "KRW-DATA");
-  assert.equal(candidates[0].details.upbitBuyShare1m, 1);
-  assert.ok(Math.abs(candidates[0].upbitReturn - 0.0909) < 1e-12);
-  assert.ok(Math.abs(candidates[0].futuresReturn - 0.0995) < 1e-12);
-  assert.deepEqual(calls.filter((call) => call.pathname === "/v1/candles/minutes/5").map((call) => call.market),
-    ["KRW-BTC", "KRW-DATA"]);
+test("Upbit independently sends spot-only and divergent candidates even if Binance is down", async () => {
+  const { fetcher, calls } = mock({ inaccessible: "fapi.binance.com" });
+  const { candidates, coverage } = await scanSurges({ venue: "upbit", closeMs: CLOSE, nowMs: NOW, fetcher });
+  assert.equal(coverage.eligible, 4);
+  assert.equal(coverage.known, 4);
+  assert.equal(coverage.qualified, 3);
+  assert.deepEqual(candidates.map((row) => row.symbol).sort(), ["KRW-CFX", "KRW-DATA", "KRW-ONLYSPOT"]);
+  assert.ok(candidates.every((row) => row.venue === "upbit" && row.kind === "INDEPENDENT_SURGE" &&
+    row.upbitMarket === row.symbol && row.futuresSymbol === undefined && row.referenceAsk > 0));
+  assert.ok(calls.filter((call) => call.host === "fapi.binance.com").every((call) => call.pathname === "/fapi/v1/exchangeInfo"));
+});
+
+test("Binance works while Upbit is down, with no local weak or retracing signals", async () => {
+  const { fetcher, calls } = mock({ inaccessible: "api.upbit.com" });
+  const { candidates, coverage } = await scanSurges({ venue: "binance_futures", closeMs: CLOSE, nowMs: NOW, fetcher });
+  assert.equal(coverage.eligible, 5);
+  assert.equal(coverage.known, 5);
+  assert.equal(coverage.candleQualified, 2);
+  assert.deepEqual(candidates.map((row) => row.symbol).sort(), ["DATAIPUSDT", "ONLYFUTUSDT"]);
+  assert.equal(candidates.find((row) => row.symbol === "DATAIPUSDT").asset, "DATA");
+  assert.ok(calls.filter((call) => call.host === "api.upbit.com").every((call) => call.pathname === "/v1/market/all"));
   assert.ok(calls.filter((call) => call.pathname === "/fapi/v1/klines")
     .every((call) => call.params.get("endTime") === String(CLOSE - 1) && call.params.get("interval") === "1m"));
 });
 
-test("blocks an expired signal and either stale venue book", async () => {
-  const staleUpbit = mockedExchange({ spotBookTimestamp: NOW - 16_000 });
-  const staleBinance = mockedExchange({ futureBookTimestamp: NOW - 16_000 });
-  await assert.rejects(scanJointSurges({ closeMs: CLOSE, nowMs: CLOSE + 80_000, fetcher: staleUpbit.fetcher }),
+test("optional verified listing metadata links DATA but still permits a single-market signal", async () => {
+  const { fetcher } = mock();
+  const [spot, futures] = await Promise.all(["upbit", "binance_futures"].map((venue) =>
+    scanSurges({ venue, closeMs: CLOSE, nowMs: NOW, fetcher })));
+  const pairedSpot = spot.candidates.find((row) => row.symbol === "KRW-DATA");
+  const pairedFutures = futures.candidates.find((row) => row.symbol === "DATAIPUSDT");
+  assert.equal(pairedSpot.futuresSymbol, "DATAIPUSDT");
+  assert.equal(pairedFutures.upbitMarket, "KRW-DATA");
+  assert.equal(pairedSpot.asset, pairedFutures.asset);
+  assert.equal(futures.candidates.find((row) => row.asset === "ONLYFUT").upbitMarket, undefined);
+});
+
+test("both venue scans refuse expired bars and stale local books", async () => {
+  const stale = mock({ bookTimestamp: NOW - 16_000 });
+  await assert.rejects(scanSurges({ venue: "upbit", closeMs: CLOSE, nowMs: CLOSE + 80_000, fetcher: stale.fetcher }),
     /confirmed 5-minute close/);
-  assert.equal(staleUpbit.calls.length, 0);
-  const [spot, futures] = await Promise.all([
-    scanJointSurges({ closeMs: CLOSE, nowMs: NOW, fetcher: staleUpbit.fetcher }),
-    scanJointSurges({ closeMs: CLOSE, nowMs: NOW, fetcher: staleBinance.fetcher }),
-  ]);
-  assert.equal(spot.coverage.candleQualified, 1);
-  assert.equal(spot.coverage.upbitBookQualified, 0);
-  assert.equal(futures.coverage.upbitBookQualified, 1);
-  assert.deepEqual(spot.candidates, []);
-  assert.deepEqual(futures.candidates, []);
+  assert.equal(stale.calls.length, 0);
+  for (const venue of ["upbit", "binance_futures"]) {
+    const { coverage, candidates } = await scanSurges({ venue, closeMs: CLOSE, nowMs: NOW, fetcher: stale.fetcher });
+    assert.ok(coverage.candleQualified > 0);
+    assert.deepEqual(candidates, []);
+  }
 });

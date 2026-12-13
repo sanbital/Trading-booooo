@@ -3,10 +3,13 @@ import test from "node:test";
 import { runLocked } from "./engine.mjs";
 
 const now = 10_000_000;
-const mkCandidate = (asset, more = {}) => ({
-  asset, upbitMarket: "KRW-" + asset, futuresSymbol: asset + "USDT",
-  closeMs: now - 5000, upbitReturn: 0.04, futuresReturn: 0.04, upbitAsk: 100, score: 3, ...more,
-});
+const mkCandidate = (asset, more = {}) => {
+  const venue = more.venue ?? "upbit";
+  return {
+    asset, venue, symbol: venue === "upbit" ? "KRW-" + asset : asset + "USDT",
+    closeMs: now - 5000, expiresAtMs: now + 80_000, referenceAsk: 100, score: 3, ...more,
+  };
+};
 const fill = (filledQty, averagePrice = 100, status = "FILLED") => ({
   status, filledQty, averagePrice, orderId: "exchange-id", terminal: true,
 });
@@ -44,7 +47,7 @@ function rig(more = {}) {
   return { env, state, snapshots, requests, lookupRequests };
 }
 
-test("chooses Upbit on ties, reserves at most two shared slots, and writes intent before submit", async () => {
+test("ranks independent signals across venues, reserves two shared slots, and writes intent before submit", async () => {
   const h = rig({ order: (request) => {
     assert.equal(h.snapshots.at(-1).positions.at(-1).pending.clientId, request.clientId);
     assert.match(request.clientId, /^tb-surge-[a-f0-9]{27}$/);
@@ -52,15 +55,16 @@ test("chooses Upbit on ties, reserves at most two shared slots, and writes inten
   } });
   await runLocked({
     ...h.env,
-    candidates: [mkCandidate("AAA"), mkCandidate("BBB", { score: 4 }), mkCandidate("CCC", { score: 2 })],
+    candidates: [mkCandidate("AAA"), mkCandidate("BBB", { venue: "binance_futures", score: 4 }), mkCandidate("CCC", { score: 2 })],
   });
   assert.deepEqual(h.requests.map((req) => [req.venue, req.symbol, req.quantity]), [
-    ["upbit", "KRW-BBB", 4], ["upbit", "KRW-AAA", 4],
+    ["binance_futures", "BBBUSDT", 12], ["upbit", "KRW-AAA", 4],
   ]);
   assert.equal(new Set(h.requests.map((req) => req.clientId)).size, 2);
   assert.equal(h.state.positions.length, 2);
   assert.equal(h.state.positions[0].entryPrice, 100);
-  assert.equal(h.state.positions[0].initialQty, 4);
+  assert.equal(h.state.positions[0].initialQty, 12);
+  assert.equal(h.state.receipts[0].reason, "INDEPENDENT_SURGE");
 });
 
 test("does not call order if paused after intent was saved and leaves no unsent reservation", async () => {
@@ -141,7 +145,10 @@ test("terminal zero-fill cooldown blocks repeat entries; stale and existing asse
       },
     },
   });
-  const candidates = [mkCandidate("AAA"), mkCandidate("BBB"), mkCandidate("CCC", { closeMs: now - 85_001 })];
+  const candidates = [
+    mkCandidate("AAA"), mkCandidate("BBB", { futuresSymbol: "BBBUSDT" }),
+    mkCandidate("CCC", { closeMs: now - 85_001 }),
+  ];
   await runLocked({ ...h.env, candidates });
   await runLocked({ ...h.env, candidates });
   assert.equal(h.requests.length, 1);
@@ -149,14 +156,122 @@ test("terminal zero-fill cooldown blocks repeat entries; stale and existing asse
   assert.equal(h.state.cooldown.AAA, now + 45 * 60_000);
 });
 
-test("futures preference uses 3x sizing and hands dispatch authority to the scoped adapter", async () => {
+test("a Binance futures signal uses 3x sizing and hands dispatch authority to the scoped adapter", async () => {
   const h = rig();
-  const candidates = [mkCandidate("AAA", { futuresReturn: 0.05 })];
+  const candidates = [mkCandidate("AAA", { venue: "binance_futures" })];
   await runLocked({ ...h.env, candidates });
   assert.equal(h.requests[0].quantity, 12);
   assert.equal(h.requests[0].venue, "binance_futures");
   assert.equal(h.requests[0].writer, undefined);
   assert.equal(h.requests[0].confirmCurrent(), true);
+});
+
+test("an independent unlisted signal reads only its native venue", async () => {
+  for (const route of ["upbit", "binance_futures"]) {
+    const portfolioReads = [];
+    const quoteReads = [];
+    const h = rig({
+      venue: {
+        async portfolio(venue) {
+          portfolioReads.push(venue);
+          assert.equal(venue, route);
+          return { equity: 1000, available: 250 };
+        },
+        async market(request) {
+          quoteReads.push(request);
+          assert.equal(request.venue, route);
+          return { ask: 100, bid: 99, quantityStep: 0.01, observedAtMs: now };
+        },
+      },
+    });
+    const candidate = mkCandidate("AAA", { venue: route });
+    await runLocked({ ...h.env, candidates: [candidate] });
+    assert.deepEqual(portfolioReads, [route]);
+    assert.deepEqual(quoteReads, [{ venue: route, symbol: candidate.symbol }]);
+    assert.equal(h.requests[0].quantity, route === "upbit" ? 2.5 : 7.5);
+  }
+});
+
+test("both venues can score one canonical asset but the stronger signal alone takes a slot", async () => {
+  const h = rig();
+  const upbit = mkCandidate("DATA", { venue: "upbit", score: 3, futuresSymbol: "DATAIPUSDT" });
+  const futures = mkCandidate("DATA", { venue: "binance_futures", symbol: "DATAIPUSDT", score: 4,
+    upbitMarket: "KRW-DATA" });
+  await runLocked({ ...h.env, candidates: [upbit, futures] });
+  assert.deepEqual(h.requests.map(({ symbol }) => symbol), ["DATAIPUSDT"]);
+  assert.deepEqual(h.state.positions.map(({ asset }) => asset), ["DATA"]);
+});
+
+test("an alternate market is used only to exclude a proven exposure, never to size or compare signals", async () => {
+  const h = rig({
+    venue: {
+      async portfolio(venue) {
+        return venue === "upbit"
+          ? { equity: 1000, available: 1000 }
+          : { equity: 0, available: 0, activeSymbols: ["DATAIPUSDT"] };
+      },
+    },
+  });
+  const blocked = mkCandidate("DATA", { futuresSymbol: "DATAIPUSDT", score: 4 });
+  const allowed = mkCandidate("AAA", { futuresSymbol: "AAAUSDT" });
+  const outcome = await runLocked({ ...h.env, candidates: [blocked, allowed] });
+  assert.deepEqual(outcome.skipped, [{ asset: "DATA", reason: "EXISTING_ASSET_EXPOSURE" }]);
+  assert.deepEqual(h.requests.map(({ symbol, quantity }) => [symbol, quantity]), [["KRW-AAA", 4]]);
+});
+
+test("unavailable or unresolved opposite portfolios cannot veto a native signal", async () => {
+  for (const neverSettles of [false, true]) {
+    const h = rig({
+      venue: {
+        async portfolio(venue) {
+          if (venue === "upbit") return { equity: 1000, available: 1000 };
+          if (neverSettles) return new Promise(() => {});
+          throw new Error("opposite account API unavailable");
+        },
+      },
+    });
+    const outcome = await runLocked({ ...h.env, candidates: [mkCandidate("AAA", { futuresSymbol: "AAAUSDT" })] });
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(outcome.errors, []);
+  }
+});
+
+test("a verified opposite holding received before dispatch blocks a second entry", async () => {
+  let completeOpposite;
+  const opposite = new Promise((resolve) => { completeOpposite = resolve; });
+  const h = rig({
+    venue: {
+      async portfolio(venue) {
+        return venue === "upbit" ? { equity: 1000, available: 1000 } : opposite;
+      },
+    },
+  });
+  await runLocked({
+    ...h.env,
+    candidates: [mkCandidate("AAA", { futuresSymbol: "AAAUSDT" })],
+    allowOrders: async () => {
+      completeOpposite({ activeSymbols: ["AAAUSDT"] });
+      await new Promise((resolve) => setImmediate(resolve));
+      return true;
+    },
+  });
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.state.positions.length, 0);
+});
+
+test("rejects stale or mismatched native signals and price extension on the selected venue", async () => {
+  const h = rig();
+  const outcome = await runLocked({
+    ...h.env,
+    candidates: [
+      mkCandidate("AAA", { referenceAsk: 99 }),
+      mkCandidate("BBB", { expiresAtMs: now }),
+      mkCandidate("CCC", { venue: "binance_futures", symbol: "KRW-CCC" }),
+      mkCandidate("DDD", { referenceAsk: undefined }),
+    ],
+  });
+  assert.equal(h.requests.length, 0);
+  assert.deepEqual(outcome.skipped, [{ asset: "AAA", reason: "ENTRY_ASK_MOVED_ABOVE_SIGNAL" }]);
 });
 
 test("expires an entry between order authorization and dispatch", async () => {

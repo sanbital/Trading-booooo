@@ -11,7 +11,7 @@ const settings = new Map([
   ["BINANCE_FUTURES_GATEWAY_SHARED_SECRET", "c".repeat(64)],
 ]);
 
-function exchangeFixtures({ protocol = true, futuresConditional = false, feedStatus = 200 } = {}) {
+function exchangeFixtures({ protocol = true, futuresConditional = false, feedStatus = 200, live = false } = {}) {
   const calls = [];
   const now = Date.now();
   const close = Math.floor((now - 2500) / 300_000) * 300_000;
@@ -38,6 +38,8 @@ function exchangeFixtures({ protocol = true, futuresConditional = false, feedSta
             assert.deepEqual(Object.keys(payload), ["p_hash"]);
             return Response.json(payload.p_hash === createHash("sha256").update(TOKEN).digest("hex"));
           case "surge_trader_can_run":
+            return Response.json(live);
+          case "surge_trader_claim_venue_scan":
             return Response.json(false);
           case "surge_trader_record_preflight":
             assert.deepEqual(payload.p_report, { strategy: STRATEGY, gateway_build: GATEWAY_BUILD,
@@ -89,8 +91,9 @@ test("Edge authorization and preflight exercise both native feeds while DB tradi
   let handler;
   globalThis.Deno = { env: { get: (name) => settings.get(name) }, serve: (serve) => { handler = serve; } };
   const originalFetch = globalThis.fetch;
-  const post = (mode, token = TOKEN) => handler(new Request("https://edge.test", {
-    method: "POST", headers: { "x-surge-token": token }, body: JSON.stringify({ mode }),
+  const originalNow = Date.now;
+  const post = (mode, token = TOKEN, venue) => handler(new Request("https://edge.test", {
+    method: "POST", headers: { "x-surge-token": token }, body: JSON.stringify({ mode, venue }),
   }));
   try {
     let fixtures = exchangeFixtures();
@@ -118,8 +121,25 @@ test("Edge authorization and preflight exercise both native feeds while DB tradi
       binance: ["candles:HTTP_451", "health:PROTOCOL_DISABLED", "orders:OPEN_ORDERS_PRESENT"],
     });
     assert.ok(!fixtures.calls.some(({ url }) => url.pathname.endsWith("record_preflight")));
+
+    const close = 1_797_151_200_000;
+    Date.now = () => close + 5000;
+    fixtures = exchangeFixtures({ live: true });
+    globalThis.fetch = fixtures.fetch;
+    assert.equal((await post("scan")).status, 400);
+    for (const venue of ["upbit", "binance_futures"]) {
+      const response = await post("scan", TOKEN, venue);
+      assert.equal((await response.json()).outcome, "SCAN_NOT_CLAIMED");
+    }
+    assert.deepEqual(fixtures.calls.filter(({ url }) => url.pathname.endsWith("claim_venue_scan"))
+      .map(({ payload }) => payload), [
+      { p_close_ms: close, p_venue: "upbit" },
+      { p_close_ms: close, p_venue: "binance_futures" },
+    ]);
+    assert.ok(fixtures.calls.every(({ url }) => url.hostname === "database.test"));
   } finally {
     globalThis.fetch = originalFetch;
+    Date.now = originalNow;
     delete globalThis.Deno;
   }
 });

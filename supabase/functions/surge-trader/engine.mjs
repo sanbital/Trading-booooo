@@ -19,15 +19,23 @@ function nearOrBelow(value, cap) {
 function signalIsCurrent(candidate, now) {
   return Number.isSafeInteger(candidate.closeMs) && candidate.closeMs > 0 &&
     candidate.closeMs <= now && now - candidate.closeMs <= SIGNAL_LIFETIME &&
-    (candidate.expiresAtMs == null || candidate.expiresAtMs > now);
+    Number.isSafeInteger(candidate.expiresAtMs) && candidate.expiresAtMs > now;
 }
 
+const UPBIT_MARKET = /^KRW-[A-Z0-9]{1,24}$/;
+const FUTURES_SYMBOL = /^[A-Z0-9]{1,24}USDT$/;
+
 function candidateIsValid(candidate) {
-  return candidate && /^[A-Z0-9]{1,24}$/.test(candidate.asset ?? "") &&
-    candidate.upbitMarket === "KRW-" + candidate.asset &&
-    /^[A-Z0-9]{1,24}USDT$/.test(candidate.futuresSymbol ?? "") &&
-    Number.isFinite(candidate.score) &&
-    [candidate.upbitReturn, candidate.futuresReturn].every(positive);
+  if (!candidate || !/^[\p{L}\p{N}_]{1,32}$/u.test(candidate.asset ?? "") ||
+    !Number.isFinite(candidate.score) || !positive(candidate.referenceAsk) ||
+    (candidate.upbitMarket != null && !UPBIT_MARKET.test(candidate.upbitMarket)) ||
+    (candidate.futuresSymbol != null && !FUTURES_SYMBOL.test(candidate.futuresSymbol))) return false;
+  if (candidate.venue === SPOT) {
+    return UPBIT_MARKET.test(candidate.symbol) &&
+      (candidate.upbitMarket == null || candidate.upbitMarket === candidate.symbol);
+  }
+  return candidate.venue === FUTURES && FUTURES_SYMBOL.test(candidate.symbol) &&
+    (candidate.futuresSymbol == null || candidate.futuresSymbol === candidate.symbol);
 }
 
 function quoteIsCurrent(quote, now) {
@@ -217,28 +225,47 @@ export async function runLocked({
     }
   } else {
     const ranked = candidates.filter(candidateIsValid).sort((a, b) => b.score - a.score || a.asset.localeCompare(b.asset));
+    const exposureHints = new Map();
     for (const candidate of ranked) {
       if (state.positions.length >= POLICY.maxSlots) break;
-      if (!signalIsCurrent(candidate, clock()) || (state.cooldown[candidate.asset] ?? 0) > clock() ||
-        state.positions.some((position) => position.asset === candidate.asset ||
-          (position.venue === SPOT ? position.symbol === candidate.upbitMarket : position.symbol === candidate.futuresSymbol))) {
-        continue;
+      const { asset, venue: route, symbol } = candidate;
+      const oppositeVenue = route === SPOT ? FUTURES : SPOT;
+      const oppositeSymbol = route === SPOT ? candidate.futuresSymbol : candidate.upbitMarket;
+      const nowBeforeReads = clock();
+      if (!signalIsCurrent(candidate, nowBeforeReads) || (state.cooldown[asset] ?? 0) > nowBeforeReads ||
+        state.positions.some((position) => position.asset === asset ||
+          (position.venue === route && position.symbol === symbol) ||
+          (position.venue === oppositeVenue && position.symbol === oppositeSymbol))) continue;
+
+      if (oppositeSymbol && !exposureHints.has(oppositeVenue)) {
+        exposureHints.set(oppositeVenue, null);
+        // A verified external holding can disqualify the same asset. The optional
+        // account read never holds up an otherwise independent market signal.
+        void (async () => {
+          try {
+            const observed = await venue.portfolio(oppositeVenue);
+            if (observed && exposureHints.get(oppositeVenue) === null) exposureHints.set(oppositeVenue, observed);
+          } catch {
+            // The selected venue and the shared reservation still guard admission.
+          }
+        })();
       }
-      const route = candidate.futuresReturn > candidate.upbitReturn ? FUTURES : SPOT;
-      const symbol = route === FUTURES ? candidate.futuresSymbol : candidate.upbitMarket;
-      let upbitPortfolio;
-      let futuresPortfolio;
+      let portfolio;
       let quote;
       try {
-        [upbitPortfolio, futuresPortfolio, quote] = await Promise.all([
-          venue.portfolio(SPOT), venue.portfolio(FUTURES), venue.market({ venue: route, symbol }),
-        ]);
+        [portfolio, quote] = await Promise.all([venue.portfolio(route), venue.market({ venue: route, symbol })]);
+        if (!portfolio) throw new Error("PORTFOLIO_UNAVAILABLE");
       } catch (error) {
-        result.errors.push({ asset: candidate.asset, stage: "ENTRY_EVIDENCE", code: error.code ?? "EVIDENCE_UNAVAILABLE" });
+        result.errors.push({ asset, stage: "ENTRY_EVIDENCE", code: error.code ?? "EVIDENCE_UNAVAILABLE" });
         continue;
       }
-      if (hasExposure(upbitPortfolio, candidate.upbitMarket) || hasExposure(futuresPortfolio, candidate.futuresSymbol)) {
-        result.skipped.push({ asset: candidate.asset, reason: "EXISTING_ASSET_EXPOSURE" });
+      exposureHints.set(route, portfolio);
+      const hasOppositeExposure = () => {
+        const opposite = oppositeSymbol ? exposureHints.get(oppositeVenue) : null;
+        return opposite != null && hasExposure(opposite, oppositeSymbol);
+      };
+      if (hasExposure(portfolio, symbol) || hasOppositeExposure()) {
+        result.skipped.push({ asset, reason: "EXISTING_ASSET_EXPOSURE" });
         continue;
       }
       const now = clock();
@@ -246,12 +273,10 @@ export async function runLocked({
         result.skipped.push({ asset: candidate.asset, reason: "STALE_ENTRY_EVIDENCE" });
         continue;
       }
-      const markedAsk = route === FUTURES ? candidate.futuresAsk : candidate.upbitAsk;
-      if (positive(markedAsk) && !nearOrBelow(quote.ask, markedAsk)) {
-        result.skipped.push({ asset: candidate.asset, reason: "ENTRY_ASK_MOVED_ABOVE_SIGNAL" });
+      if (!nearOrBelow(quote.ask, candidate.referenceAsk)) {
+        result.skipped.push({ asset, reason: "ENTRY_ASK_MOVED_ABOVE_SIGNAL" });
         continue;
       }
-      const portfolio = route === SPOT ? upbitPortfolio : futuresPortfolio;
       const size = sizeEntry({ ...portfolio, ...quote, venue: route });
       if (!size) {
         result.skipped.push({ asset: candidate.asset, reason: "ENTRY_SIZE_UNAVAILABLE" });
@@ -264,8 +289,8 @@ export async function runLocked({
       state.positions.push(position);
       await dispatch(position, {
         venue: route, symbol, side: "BUY", quantity: size.quantity,
-        referencePrice: quote.ask, reason: "JOINT_SURGE",
-      }, () => signalIsCurrent(candidate, clock()) && quoteIsCurrent(quote, clock()));
+        referencePrice: quote.ask, reason: "INDEPENDENT_SURGE",
+      }, () => signalIsCurrent(candidate, clock()) && quoteIsCurrent(quote, clock()) && !hasOppositeExposure());
     }
   }
 
