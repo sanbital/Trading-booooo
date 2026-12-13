@@ -92,8 +92,8 @@ test("normalizes common aliases without requiring a counterpart and respects gat
   const symbols = [futureMarket("DATA"), futureMarket("DATAIP"), futureMarket("CFX"),
     futureMarket("1000XEC", { status: "BREAK" }), futureMarket("BTC"), futureMarket("ABC", { underlyingType: "STOCK" }),
     futureMarket("币币")];
-  assert.deepEqual(upbitMarkets(upbit).map((row) => row.asset), ["DATA", "CFX", "XEC", "BTC"]);
-  assert.deepEqual(futuresMarkets({ symbols }).map((row) => row.asset), ["FUTURES_DATA", "DATA", "CFX", "BTC"]);
+  assert.deepEqual(upbitMarkets(upbit).map((row) => row.asset), ["DATA", "CFX", "XEC"]);
+  assert.deepEqual(futuresMarkets({ symbols }).map((row) => row.asset), ["FUTURES_DATA", "DATA", "CFX"]);
   assert.equal(upbitMarkets([upbitMarket("DATA", "Streamr")])[0].asset, "UPBIT_DATA");
 });
 
@@ -114,8 +114,8 @@ test("aligned candles reject missing critical rows and retain the local high", (
 test("Upbit independently sends spot-only and divergent candidates even if Binance is down", async () => {
   const { fetcher, calls } = mock({ inaccessible: "fapi.binance.com" });
   const { candidates, coverage } = await scanSurges({ venue: "upbit", closeMs: CLOSE, nowMs: NOW, fetcher });
-  assert.equal(coverage.eligible, 4);
-  assert.equal(coverage.known, 4);
+  assert.equal(coverage.eligible, 3);
+  assert.equal(coverage.known, 3);
   assert.equal(coverage.qualified, 3);
   assert.deepEqual(candidates.map((row) => row.symbol).sort(), ["KRW-CFX", "KRW-DATA", "KRW-ONLYSPOT"]);
   assert.ok(candidates.every((row) => row.venue === "upbit" && row.kind === "INDEPENDENT_SURGE" &&

@@ -40,7 +40,8 @@ export function upbitMarkets(raw) {
   const markets = new Map();
   for (const row of raw) {
     const symbol = row?.market;
-    if (!UPBIT_SYMBOL.test(symbol ?? "") || row.market_event?.warning || row.market_warning === "CAUTION") continue;
+    if (!UPBIT_SYMBOL.test(symbol ?? "") || symbol === "KRW-BTC" ||
+        row.market_event?.warning || row.market_warning === "CAUTION") continue;
     const ticker = symbol.slice(4);
     const alias = ALIASES.get(symbol);
     const verified = !alias || String(row.english_name ?? "").trim().toLowerCase() === alias[0].toLowerCase();
@@ -58,7 +59,7 @@ export function futuresMarkets(raw) {
     const symbol = row?.symbol;
     if (row?.status !== "TRADING" || row.contractType !== "PERPETUAL" || row.quoteAsset !== "USDT" ||
         row.marginAsset !== "USDT" || row.underlyingType !== "COIN" || !FUTURES_BASE.test(base ?? "") ||
-        symbol !== base + "USDT") continue;
+        symbol !== base + "USDT" || base === "BTC") continue;
     const asset = FUTURES_ALIASES.get(base) ?? (ALIASES.has("KRW-" + base) ? "FUTURES_" + base : base);
     markets.set(symbol, { asset, symbol, futuresSymbol: symbol });
   }
