@@ -13,7 +13,7 @@ const action = (options = {}) => decideExit({
 });
 
 test("allocates forty percent of equity at venue leverage, constrained by free funds", () => {
-  assert.equal(POLICY.maxSlots, 2);
+  assert.equal(POLICY.maxSlotsPerVenue, 2);
   assert.deepEqual(size(), { quantity: 120, leverage: 3, margin: 400, notional: 1200 });
   assert.deepEqual(size({ venue: "upbit" }), { quantity: 40, leverage: 1, margin: 400, notional: 400 });
   assert.deepEqual(size({ available: 50 }), { quantity: 15, leverage: 3, margin: 50, notional: 150 });

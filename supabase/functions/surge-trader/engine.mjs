@@ -228,8 +228,11 @@ export async function runLocked({
     const ranked = candidates.filter(candidateIsValid).sort((a, b) => b.score - a.score || a.asset.localeCompare(b.asset));
     const exposureHints = new Map();
     for (const candidate of ranked) {
-      if (state.positions.length >= POLICY.maxSlots) break;
       const { asset, venue: route, symbol } = candidate;
+      if (state.positions.filter((position) => position.venue === route).length >= POLICY.maxSlotsPerVenue) {
+        result.skipped.push({ asset, venue: route, reason: "VENUE_SLOTS_FULL" });
+        continue;
+      }
       const oppositeVenue = route === SPOT ? FUTURES : SPOT;
       const oppositeSymbol = route === SPOT ? candidate.futuresSymbol : candidate.upbitMarket;
       const nowBeforeReads = clock();

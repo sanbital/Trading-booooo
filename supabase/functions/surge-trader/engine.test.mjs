@@ -48,24 +48,47 @@ function rig(more = {}) {
   return { env, state, snapshots, requests, lookupRequests };
 }
 
-test("ranks independent signals across venues, reserves two shared slots, and writes intent before submit", async () => {
+test("fills up to two slots per venue and writes intent before submit", async () => {
   const h = rig({ order: (request) => {
     assert.equal(h.snapshots.at(-1).positions.at(-1).pending.clientId, request.clientId);
     assert.match(request.clientId, /^tb-surge-[a-f0-9]{27}$/);
     return fill(request.quantity);
   } });
-  await runLocked({
+  const outcome = await runLocked({
     ...h.env,
-    candidates: [mkCandidate("AAA"), mkCandidate("BBB", { venue: "binance_futures", score: 4 }), mkCandidate("CCC", { score: 2 })],
+    candidates: [
+      mkCandidate("AAA"), mkCandidate("BBB", { venue: "binance_futures", score: 6 }),
+      mkCandidate("CCC", { score: 2 }), mkCandidate("DDD", { score: 1 }),
+      mkCandidate("EEE", { venue: "binance_futures", score: 5 }),
+      mkCandidate("FFF", { venue: "binance_futures", score: 4 }),
+    ],
   });
   assert.deepEqual(h.requests.map((req) => [req.venue, req.symbol, req.quantity]), [
-    ["binance_futures", "BBBUSDT", 12], ["upbit", "KRW-AAA", 4],
+    ["binance_futures", "BBBUSDT", 12], ["binance_futures", "EEEUSDT", 12],
+    ["upbit", "KRW-AAA", 4], ["upbit", "KRW-CCC", 4],
   ]);
-  assert.equal(new Set(h.requests.map((req) => req.clientId)).size, 2);
-  assert.equal(h.state.positions.length, 2);
+  assert.deepEqual(outcome.skipped, [
+    { asset: "FFF", venue: "binance_futures", reason: "VENUE_SLOTS_FULL" },
+    { asset: "DDD", venue: "upbit", reason: "VENUE_SLOTS_FULL" },
+  ]);
+  assert.equal(new Set(h.requests.map((req) => req.clientId)).size, 4);
+  assert.equal(h.state.positions.length, 4);
   assert.equal(h.state.positions[0].entryPrice, 100);
   assert.equal(h.state.positions[0].initialQty, 12);
   assert.equal(h.state.receipts[0].reason, "INDEPENDENT_SURGE");
+});
+
+test("pending buys occupy only their own venue slots", async () => {
+  const h = rig({ order: (request) => request.venue === "upbit"
+    ? { status: "NEW", terminal: false } : fill(request.quantity) });
+  await runLocked({ ...h.env, candidates: [mkCandidate("AAA"), mkCandidate("BBB")] });
+  const outcome = await runLocked({
+    ...h.env,
+    candidates: [mkCandidate("CCC"), mkCandidate("DDD", { venue: "binance_futures", score: 2 })],
+  });
+  assert.deepEqual(h.requests.map(({ symbol }) => symbol), ["KRW-AAA", "KRW-BBB", "DDDUSDT"]);
+  assert.deepEqual(outcome.skipped, [{ asset: "CCC", venue: "upbit", reason: "VENUE_SLOTS_FULL" }]);
+  assert.equal(outcome.pending, 2);
 });
 
 test("does not call order if paused after intent was saved and leaves no unsent reservation", async () => {

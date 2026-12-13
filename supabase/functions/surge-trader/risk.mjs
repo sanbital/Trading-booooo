@@ -1,6 +1,6 @@
 export const POLICY = Object.freeze({
   marginFraction: 0.40,
-  maxSlots: 2,
+  maxSlotsPerVenue: 2,
   leverage: Object.freeze({ binance_futures: 3, upbit: 1 }),
   tp1Pct: 0.05,
   tp1Fraction: 0.50,
