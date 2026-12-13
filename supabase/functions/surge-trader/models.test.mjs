@@ -25,7 +25,7 @@ function upbitBars(market, move, latestQuote = 2_841_000_000) {
   });
 }
 
-function futuresBars(move, pulledBack = false) {
+function futuresBars(move, pulledBack = false, shares = [0.6, 0.6, 0.6]) {
   return Array.from({ length: 66 }, (_, offset) => {
     const open = CLOSE - (66 - offset) * MINUTE;
     const recent = offset >= 61;
@@ -33,13 +33,29 @@ function futuresBars(move, pulledBack = false) {
     const quote = recent ? 60_000 : 10_000;
     const high = recent && pulledBack ? close * 1.02 : close * 1.001;
     return [open, null, String(high), null, String(close), null, open + MINUTE - 1, String(quote),
-      null, null, String(0.6 * quote)];
+      null, null, String((shares[offset - 63] ?? 0.6) * quote)];
   });
 }
 
 const spotMoves = { "KRW-DATA": 0.0909, "KRW-CFX": 1.1489, "KRW-ONLYSPOT": 0.08, "KRW-BTC": 0 };
 const futuresMoves = { DATAIPUSDT: 0.0995, DATAUSDT: 0, CFXUSDT: 0.0198, ONLYFUTUSDT: 0.08, BADUSDT: 0.12 };
-function mock({ inaccessible = null, bookTimestamp = NOW, futuresAskOffset = 0, futuresSpread = 0.0008 } = {}) {
+function spotTrade(market, id, timestamp, side, volume = 1) {
+  return { market, sequential_id: id, timestamp, trade_price: 110, trade_volume: volume, ask_bid: side };
+}
+
+function defaultTape(market) {
+  return [
+    spotTrade(market, 4, CLOSE, "ASK", 1_000),
+    spotTrade(market, 3, CLOSE - 100, "BID"),
+    spotTrade(market, 2, CLOSE - 3 * MINUTE, "ASK"),
+    spotTrade(market, 1, CLOSE - 3 * MINUTE - 1, "ASK", 1_000),
+  ];
+}
+
+function mock({
+  inaccessible = null, bookTimestamp = NOW, futuresAskOffset = 0, futuresSpread = 0.0008,
+  futuresPressure = {}, upbitTape = defaultTape,
+} = {}) {
   const calls = [];
   const ok = (data) => Response.json(data);
   async function fetcher(href) {
@@ -58,15 +74,14 @@ function mock({ inaccessible = null, bookTimestamp = NOW, futuresAskOffset = 0, 
       case "/fapi/v1/exchangeInfo":
         return ok({ symbols: Object.keys(futuresMoves).map((code) => futureMarket(code.slice(0, -4))) });
       case "/fapi/v1/klines":
-        return ok(futuresBars(futuresMoves[symbol], symbol === "BADUSDT"));
+        return ok(futuresBars(futuresMoves[symbol], symbol === "BADUSDT", futuresPressure[symbol]));
       case "/v1/candles/minutes/5":
         return ok(upbitBars(market, spotMoves[market]));
-      case "/v1/trades/ticks":
-        return ok([
-          { market, sequential_id: 3, timestamp: CLOSE + 10, trade_price: 110, trade_volume: 1, ask_bid: "ASK" },
-          { market, sequential_id: 2, timestamp: CLOSE - 100, trade_price: 110, trade_volume: 1, ask_bid: "BID" },
-          { market, sequential_id: 1, timestamp: CLOSE - MINUTE - 100, trade_price: 110, trade_volume: 1, ask_bid: "ASK" },
-        ]);
+      case "/v1/trades/ticks": {
+        const trades = upbitTape(market, searchParams.get("cursor"), searchParams);
+        if (trades instanceof Response) return trades;
+        return new Response(JSON.stringify(trades).replace(/("sequential_id":)"([0-9]+)"/g, "$1$2"));
+      }
       case "/v1/orderbook":
         return ok(searchParams.get("markets").split(",").map((code) => {
           const close = 100 * (1 + spotMoves[code]);
@@ -117,6 +132,9 @@ test("Upbit independently sends spot-only and divergent candidates even if Binan
   assert.equal(coverage.eligible, 3);
   assert.equal(coverage.known, 3);
   assert.equal(coverage.qualified, 3);
+  assert.equal(coverage.buyPressureQualified, 3);
+  assert.deepEqual(coverage.buyPressureRejected, { belowMajority: 0, missingEvidence: 0 });
+  assert.ok(candidates.every((row) => row.details.buyShare3m === 0.5 && row.details.buyShare1m === 1));
   assert.deepEqual(candidates.map((row) => row.symbol).sort(), ["KRW-CFX", "KRW-DATA", "KRW-ONLYSPOT"]);
   assert.ok(candidates.every((row) => row.venue === "upbit" && row.kind === "INDEPENDENT_SURGE" &&
     row.upbitMarket === row.symbol && row.futuresSymbol === undefined && row.referenceAsk > 0));
@@ -134,6 +152,72 @@ test("Binance works while Upbit is down, with no local weak or retracing signals
   assert.ok(calls.filter((call) => call.host === "api.upbit.com").every((call) => call.pathname === "/v1/market/all"));
   assert.ok(calls.filter((call) => call.pathname === "/fapi/v1/klines")
     .every((call) => call.params.get("endTime") === String(CLOSE - 1) && call.params.get("interval") === "1m"));
+});
+
+test("Binance screens native taker buy quote on exactly the latest three complete minutes", async () => {
+  const { fetcher, calls } = mock({
+    futuresPressure: { DATAIPUSDT: [0.4363, 0.4363, 0.4363], ONLYFUTUSDT: [0.4, 0.5, 0.6] },
+  });
+  const { coverage, candidates } = await scanSurges({ venue: "binance_futures", closeMs: CLOSE, nowMs: NOW, fetcher });
+  assert.equal(coverage.candleQualified, 2);
+  assert.equal(coverage.buyPressureChecked, 2);
+  assert.equal(coverage.buyPressureQualified, 1);
+  assert.deepEqual(coverage.buyPressureRejected, { belowMajority: 1, missingEvidence: 0 });
+  assert.deepEqual(candidates.map((row) => row.symbol), ["ONLYFUTUSDT"]);
+  assert.equal(candidates[0].details.buyShare3m, 0.5);
+  assert.equal(candidates[0].details.buyShare1m, 0.6);
+  assert.ok(!calls.some(({ pathname, symbol }) => pathname === "/fapi/v1/ticker/bookTicker" && symbol === "DATAIPUSDT"));
+
+  const weighted = futuresBars(0.1, false, [0.1, 0.9, 0.9]);
+  weighted[63][7] = "180000";
+  weighted[63][10] = "18000";
+  assert.equal(futuresFlow(weighted, CLOSE).buyShare3m, 0.42);
+});
+
+test("Upbit counts only the half-open three-minute tape and excludes missing and seller-led evidence", async () => {
+  const { fetcher, calls } = mock({
+    upbitTape(market) {
+      if (market === "KRW-CFX") return defaultTape(market).slice(0, -1);
+      if (market === "KRW-DATA") {
+        const tape = defaultTape(market);
+        tape[2].trade_volume = 2;
+        return tape;
+      }
+      return defaultTape(market);
+    },
+  });
+  const { coverage, candidates } = await scanSurges({ venue: "upbit", closeMs: CLOSE, nowMs: NOW, fetcher });
+  assert.equal(coverage.candleQualified, 3);
+  assert.equal(coverage.buyPressureChecked, 3);
+  assert.equal(coverage.buyPressureQualified, 1);
+  assert.deepEqual(coverage.buyPressureRejected, { belowMajority: 1, missingEvidence: 1 });
+  assert.deepEqual(candidates.map((row) => row.symbol), ["KRW-ONLYSPOT"]);
+  const books = calls.find(({ pathname }) => pathname === "/v1/orderbook");
+  assert.equal(books.params.get("markets"), "KRW-ONLYSPOT");
+});
+
+test("Upbit pages exact int64 cursor IDs and deduplicates a repeated boundary trade", async () => {
+  const idStart = 17971518000004000n;
+  const market = "KRW-DATA";
+  const page = Array.from({ length: 500 }, (_, i) => spotTrade(
+    market, String(idStart - BigInt(i)), i === 0 ? CLOSE : CLOSE - i,
+    i % 2 === 1 ? "BID" : "ASK", i === 0 ? 1_000 : 1,
+  ));
+  const cursor = page.at(-1).sequential_id;
+  const { fetcher, calls } = mock({
+    upbitTape(code, sentCursor) {
+      if (code !== market) return defaultTape(code);
+      if (sentCursor == null) return page;
+      assert.equal(sentCursor, cursor);
+      return [page.at(-1),
+        spotTrade(code, String(idStart - 500n), CLOSE - 3 * MINUTE, "ASK"),
+        spotTrade(code, String(idStart - 501n), CLOSE - 3 * MINUTE - 1, "BID", 1_000)];
+    },
+  });
+  const { candidates } = await scanSurges({ venue: "upbit", closeMs: CLOSE, nowMs: NOW, fetcher });
+  const result = candidates.find((row) => row.symbol === market);
+  assert.equal(result.details.buyShare3m, 0.5);
+  assert.equal(calls.filter((call) => call.pathname === "/v1/trades/ticks" && call.market === market).length, 2);
 });
 
 test("optional verified listing metadata links DATA but still permits a single-market signal", async () => {

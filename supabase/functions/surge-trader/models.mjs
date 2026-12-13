@@ -7,6 +7,11 @@ const UPBIT_HISTORY = 13;
 const FUTURES_HISTORY = 66;
 const MAX_BOOKS = 6;
 const BOOK_AGE_MS = 15_000;
+const PRESSURE_WINDOW_MS = 3 * MINUTE_MS;
+const BUY_SHARE_MINIMUM = 0.50;
+const TRADE_PAGE_SIZE = 500;
+const BOOK_FETCH_RESERVE_MS = 6_000;
+const UTC_DAY_MS = 86_400_000;
 const VENUES = ["upbit", "binance_futures"];
 const UPBIT_SYMBOL = /^KRW-[A-Z0-9]{2,20}$/;
 const FUTURES_BASE = /^[A-Z0-9]{1,24}$/;
@@ -74,6 +79,9 @@ export function futuresFlow(raw, closeMs) {
   let previous = 0;
   let ending = 0;
   let high = 0;
+  let turnover3m = 0;
+  let buyerQuote3m = 0;
+  let buyShare1m = null;
   for (const [index, row] of raw.entries()) {
     const open = start + index * MINUTE_MS;
     if (!Array.isArray(row) || row[0] !== open || row[6] !== open + MINUTE_MS - 1) return null;
@@ -89,12 +97,20 @@ export function futuresFlow(raw, closeMs) {
       high = Math.max(high, candleHigh);
     }
     else if (index > 0) baseline += amount;
+    if (index >= FUTURES_HISTORY - 3) {
+      turnover3m += amount;
+      buyerQuote3m += Math.min(bought, amount);
+    }
     if (index === FUTURES_HISTORY - 6) previous = close;
-    if (index === FUTURES_HISTORY - 1) ending = close;
+    if (index === FUTURES_HISTORY - 1) {
+      ending = close;
+      buyShare1m = amount > 0 ? Math.min(bought, amount) / amount : null;
+    }
   }
   if (!(quote > 0 && baseline > 0 && Number.isFinite(quote + baseline))) return null;
   return { return5: ending / previous - 1, quote, multiple: 12 * quote / baseline,
-    close: ending, high, retreat: 1 - ending / high };
+    close: ending, high, retreat: 1 - ending / high,
+    buyShare3m: turnover3m > 0 ? buyerQuote3m / turnover3m : null, buyShare1m };
 }
 
 export function upbitFlow(raw, market, closeMs, requirePreviousTrade = true) {
@@ -181,28 +197,64 @@ function futuresBook(raw, symbol, flow, nowMs) {
   return book;
 }
 
-function previousMinuteShare(raw, market, cutoff) {
-  if (!Array.isArray(raw) || raw.length === 0) return null;
-  const seen = new Set();
-  const left = cutoff - MINUTE_MS;
-  let oldest = Infinity;
-  let newest = -Infinity;
+function parseUpbitTradePage(body) {
+  // Upbit sequential IDs are int64, and recent IDs exceed Number.MAX_SAFE_INTEGER.
+  const lossless = body.replace(/("sequential_id"\s*:\s*)([0-9]+)(?=\s*[,}])/g, '$1"$2"');
+  return JSON.parse(lossless);
+}
+
+async function upbitBuyPressure(market, cutoff, dayOffset, readPage) {
+  const left = cutoff - PRESSURE_WINDOW_MS;
+  const seen = new Map();
+  let cursor;
+  let previous = Infinity;
+  let completeEnd = dayOffset === 1 && cutoff % UTC_DAY_MS === 0;
   let bought = 0;
   let turnover = 0;
-  for (const row of raw) {
-    if (row?.market !== market || !["BID", "ASK"].includes(row.ask_bid) ||
-        row.sequential_id == null || seen.has(row.sequential_id)) return null;
-    seen.add(row.sequential_id);
-    const timestamp = finite(row.timestamp);
-    const quote = positive(row.trade_price) * positive(row.trade_volume);
-    if (!(Number.isSafeInteger(timestamp) && quote > 0 && Number.isFinite(quote))) return null;
-    oldest = Math.min(oldest, timestamp);
-    newest = Math.max(newest, timestamp);
-    if (timestamp < left || timestamp >= cutoff) continue;
-    turnover += quote;
-    if (row.ask_bid === "BID") bought += quote;
+  let lastMinuteBought = 0;
+  let lastMinuteTurnover = 0;
+  for (;;) {
+    const page = await readPage(cursor);
+    if (!Array.isArray(page) || page.length === 0 || page.length > TRADE_PAGE_SIZE) return null;
+    for (const row of page) {
+      const id = row?.sequential_id;
+      const timestamp = finite(row?.timestamp);
+      const price = positive(row?.trade_price);
+      const volume = positive(row?.trade_volume);
+      const quote = price * volume;
+      if (row?.market !== market || !["BID", "ASK"].includes(row.ask_bid) ||
+          typeof id !== "string" || !/^[0-9]{1,19}$/.test(id) ||
+          !Number.isSafeInteger(timestamp) || timestamp > previous || !Number.isFinite(quote)) return null;
+      previous = timestamp;
+      const old = seen.get(id);
+      if (old) {
+        if (old.timestamp !== timestamp || old.price !== price || old.volume !== volume || old.side !== row.ask_bid) return null;
+        continue;
+      }
+      seen.set(id, { timestamp, price, volume, side: row.ask_bid });
+      if (timestamp >= cutoff) {
+        completeEnd = true;
+        continue;
+      }
+      if (timestamp < left) continue;
+      turnover += quote;
+      if (row.ask_bid === "BID") bought += quote;
+      if (timestamp >= cutoff - MINUTE_MS) {
+        lastMinuteTurnover += quote;
+        if (row.ask_bid === "BID") lastMinuteBought += quote;
+      }
+    }
+    if (!completeEnd) return null;
+    if (previous < left) {
+      return turnover > 0 && Number.isFinite(turnover)
+        ? { buyShare3m: bought / turnover, buyShare1m: lastMinuteTurnover > 0 ? lastMinuteBought / lastMinuteTurnover : null }
+        : null;
+    }
+    if (page.length < TRADE_PAGE_SIZE) return null;
+    const next = page.at(-1).sequential_id;
+    if (next === cursor) return null;
+    cursor = next;
   }
-  return oldest < left && newest >= cutoff && turnover > 0 ? bought / turnover : null;
 }
 
 class MarketHttpError extends Error {
@@ -256,9 +308,9 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   const candlesSlot = pace(150);
   const tradesSlot = pace(150);
 
-  async function read(host, path, params = {}, gate = null) {
+  async function read(host, path, params = {}, gate = null, deadline = closeMs + SIGNAL_EXPIRY_MS) {
     if (gate) await gate();
-    const remaining = SIGNAL_EXPIRY_MS - (now() - closeMs);
+    const remaining = deadline - now();
     if (remaining <= 0) throw new Error("Signal expired while collecting market data");
     const url = new URL(path, host);
     url.search = new URLSearchParams(params);
@@ -267,7 +319,7 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
       signal: AbortSignal.timeout(Math.max(1, Math.min(remaining, 4500))),
     });
     if (!response.ok) throw new MarketHttpError(url.hostname, response.status);
-    return await response.json();
+    return path === "/v1/trades/ticks" ? parseUpbitTradePage(await response.text()) : await response.json();
   }
 
   const isSpot = venue === "upbit";
@@ -276,7 +328,9 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   const roster = await (isSpot ? loadUpbit() : loadFutures());
   if (!roster.length) throw new Error("No orderable local surge markets");
   const coverage = { venue, closeMs, eligible: roster.length, known: 0,
-    candleQualified: 0, bookChecked: 0, qualified: 0, linked: 0, expired: false };
+    candleQualified: 0, buyPressureChecked: 0, buyPressureQualified: 0,
+    buyPressureRejected: { belowMajority: 0, missingEvidence: 0 },
+    bookChecked: 0, qualified: 0, linked: 0, expired: false };
 
   const sampleUpbit = (market, requirePreviousTrade) => read(
     UPBIT, "/v1/candles/minutes/5",
@@ -305,23 +359,55 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   coverage.candleQualified = winnerRows.length;
   const compareActivity = (a, b) => b.flow.multiple - a.flow.multiple ||
     b.flow.quote - a.flow.quote || a.symbol.localeCompare(b.symbol, "en-US");
-  const shortlisted = winnerRows.sort(compareActivity).slice(0, MAX_BOOKS);
   coverage.expired = now() - closeMs >= SIGNAL_EXPIRY_MS;
-  if (!shortlisted.length || coverage.expired) return { candidates: [], coverage };
+  if (!winnerRows.length || coverage.expired) return { candidates: [], coverage };
+  winnerRows.sort(compareActivity);
 
   // Listing metadata is optional. No candles or books on the other venue are used.
   let alternateListing = new Map();
   void (isSpot ? loadFutures() : loadUpbit()).then((markets) => {
     alternateListing = new Map(markets.map((market) => [market.asset, market]));
   }).catch(() => {});
-  let books;
-  let traded = [];
+
+  function screenPressure(row, pressure) {
+    coverage.buyPressureChecked++;
+    if (!Number.isFinite(pressure?.buyShare3m)) {
+      coverage.buyPressureRejected.missingEvidence++;
+      return [];
+    }
+    if (pressure.buyShare3m < BUY_SHARE_MINIMUM) {
+      coverage.buyPressureRejected.belowMajority++;
+      return [];
+    }
+    coverage.buyPressureQualified++;
+    return [{ ...row, buyShare3m: pressure.buyShare3m, buyShare1m: pressure.buyShare1m }];
+  }
+
+  let pressureQualified = [];
   if (isSpot) {
-    traded = await pool(shortlisted, 6, async (row) => {
-      const raw = await read(UPBIT, "/v1/trades/ticks", { market: row.symbol, count: "500" }, tradesSlot)
-        .catch(() => null);
-      return previousMinuteShare(raw, row.symbol, closeMs);
-    });
+    const tradeDeadline = closeMs + SIGNAL_EXPIRY_MS - BOOK_FETCH_RESERVE_MS;
+    const dayOffset = Math.floor(now() / UTC_DAY_MS) - Math.floor((closeMs - 1) / UTC_DAY_MS);
+    for (let offset = 0; offset < winnerRows.length && pressureQualified.length < MAX_BOOKS &&
+      now() < tradeDeadline; offset += MAX_BOOKS) {
+      const group = winnerRows.slice(offset, offset + MAX_BOOKS);
+      const pressures = await pool(group, MAX_BOOKS, (row) => upbitBuyPressure(row.symbol, closeMs, dayOffset, (cursor) => read(
+        UPBIT, "/v1/trades/ticks", {
+          market: row.symbol, count: String(TRADE_PAGE_SIZE),
+          ...(dayOffset === 1 ? { days_ago: "1" } : {}),
+          ...(cursor == null ? {} : { cursor }),
+        }, tradesSlot, tradeDeadline,
+      )).catch(() => null));
+      pressureQualified.push(...group.flatMap((row, index) => screenPressure(row, pressures[index])));
+    }
+  } else {
+    pressureQualified = winnerRows.flatMap((row) => screenPressure(row, row.flow));
+  }
+  const shortlisted = pressureQualified.slice(0, MAX_BOOKS);
+  coverage.expired = now() - closeMs >= SIGNAL_EXPIRY_MS;
+  if (!shortlisted.length || coverage.expired) return { candidates: [], coverage };
+
+  let books;
+  if (isSpot) {
     const names = shortlisted.map((row) => row.symbol).sort().join(",");
     const upbitBooks = await read(UPBIT, "/v1/orderbook", { markets: names, count: "1" });
     if (!Array.isArray(upbitBooks)) throw new Error("Upbit order book unavailable");
@@ -335,13 +421,13 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   const observed = now();
   coverage.expired = observed - closeMs >= SIGNAL_EXPIRY_MS;
   if (coverage.expired) return { candidates: [], coverage };
-  const checked = shortlisted.flatMap((row, index) => {
+  const checked = shortlisted.flatMap((row) => {
     const data = books.get(row.symbol);
     const book = isSpot ? upbitBook(data, row.flow, observed) : futuresBook(data, row.symbol, row.flow, observed);
-    return book ? [{ ...row, book, upbitBuyShare1m: traded[index] ?? null }] : [];
+    return book ? [{ ...row, book }] : [];
   });
-  checked.sort((a, b) => Number((b.upbitBuyShare1m ?? 0) >= 0.60) -
-    Number((a.upbitBuyShare1m ?? 0) >= 0.60) || compareActivity(a, b));
+  checked.sort((a, b) => (isSpot ? Number((b.buyShare1m ?? 0) >= 0.60) -
+    Number((a.buyShare1m ?? 0) >= 0.60) : 0) || compareActivity(a, b));
   const candidates = checked.map((row, rank) => {
     const alternative = alternateListing.get(row.asset);
     if (alternative) coverage.linked++;
@@ -351,7 +437,8 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
       futuresSymbol: row.futuresSymbol ?? alternative?.futuresSymbol,
       closeMs, qualifiedAtMs: observed, expiresAtMs: closeMs + SIGNAL_EXPIRY_MS,
       referenceAsk: row.book.ask, referenceBid: row.book.bid, score: MAX_BOOKS - rank,
-      details: { flow: row.flow, book: row.book, upbitBuyShare1m: row.upbitBuyShare1m },
+      details: { flow: row.flow, book: row.book, buyShare3m: row.buyShare3m,
+        buyShare1m: row.buyShare1m, upbitBuyShare1m: isSpot ? row.buyShare1m : null },
     };
   });
   coverage.qualified = candidates.length;
