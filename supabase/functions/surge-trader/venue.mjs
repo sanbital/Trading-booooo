@@ -1,0 +1,271 @@
+const encoder = new TextEncoder();
+export const STRATEGY = "JOINT_SURGE_V1";
+export const GATEWAY_BUILD = "2026-12-13-joint-surge-v1";
+export const GATEWAY_ENGINE = "8.0.3-P10-REGIME-ROUTER-V3-SAFE-EXIT";
+const terminalStatuses = new Set(["FILLED", "CANCELED", "PARTIALLY_FILLED_CANCELED"]);
+const gatewayStatuses = new Set([...terminalStatuses, "OPEN", "PARTIALLY_FILLED", "UNKNOWN"]);
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
+function fail(code) {
+  return Object.assign(new Error(code), { code });
+}
+
+function valueOrThrow(raw, label, allowZero = false) {
+  const number = Number(raw);
+  if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean"
+    || !Number.isFinite(number) || (allowZero ? number < 0 : number <= 0)) {
+    throw fail(label);
+  }
+  return number;
+}
+
+function marketCode(venue, symbol) {
+  const rule = venue === "upbit" ? /^KRW-[A-Z0-9]{1,24}$/ : /^[\p{L}\p{N}]{1,24}USDT$/u;
+  if (!["upbit", "binance_futures"].includes(venue) || typeof symbol !== "string" || !rule.test(symbol)) {
+    throw fail("INVALID_SURGE_MARKET");
+  }
+  return symbol;
+}
+
+function orderIdentifier(clientId) {
+  // Use the shared bot-order prefix while separating this strategy's identifiers.
+  if (typeof clientId !== "string" || !/^tb-surge-[A-Za-z0-9_-]{1,27}$/.test(clientId)) {
+    throw fail("INVALID_SURGE_ORDER_IDENTIFIER");
+  }
+  return clientId;
+}
+
+function safePreSend(code) {
+  return Object.assign(fail(code), { exchangeSubmissionAttempted: false, submissionPhase: "PRE_SEND" });
+}
+
+function normalizedOrder(result, symbol, clientId, outer = null) {
+  if (!gatewayStatuses.has(result?.status) || result.market !== symbol
+    || (result.client_order_id != null && result.client_order_id !== clientId)) {
+    throw fail("INVALID_GATEWAY_ORDER_RESPONSE");
+  }
+  const filledQty = valueOrThrow(result.executed_volume, "INVALID_GATEWAY_FILL_QUANTITY", true);
+  const averagePrice = Number(result.average_price);
+  const orderId = result.exchange_order_id == null ? null : String(result.exchange_order_id);
+  const needsReview = result.reconciliation_pending === true || outer?.reconciliation_pending === true;
+  return {
+    status: result.status,
+    filledQty,
+    averagePrice: filledQty > 0 && Number.isFinite(averagePrice) && averagePrice > 0 ? averagePrice : null,
+    orderId,
+    terminal: !needsReview && terminalStatuses.has(result.status),
+    ...(needsReview ? { reconciliationPending: true } : {}),
+  };
+}
+
+/** @param {{leaseToken?: string, bindOrder?: (command: Record<string, unknown>) => Promise<boolean>}} options */
+export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}) {
+  const secrets = new Map();
+  const read = (name) => String((typeof env === "function" ? env(name) : env?.get?.(name) ?? env?.[name]) ?? "").trim();
+  const connection = (venue) => {
+    if (venue === "upbit") return [read("ORDER_GATEWAY_URL"), read("GATEWAY_SHARED_SECRET")];
+    if (venue === "binance_futures") {
+      return [
+        read("BINANCE_FUTURES_ORDER_GATEWAY_URL") || read("BINANCE_ORDER_GATEWAY_URL") || read("ORDER_GATEWAY_URL"),
+        read("BINANCE_FUTURES_GATEWAY_SHARED_SECRET") || read("BINANCE_GATEWAY_SHARED_SECRET") || read("GATEWAY_SHARED_SECRET"),
+      ];
+    }
+    throw fail("INVALID_SURGE_VENUE");
+  };
+
+  function gatewayAddress(venue) {
+    const [base, secret] = connection(venue);
+    if (!base || secret.length < 32) throw fail("SURGE_GATEWAY_UNAVAILABLE");
+    const url = new URL(base);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
+      || (url.pathname !== "" && url.pathname !== "/")) throw fail("INVALID_SURGE_GATEWAY_URL");
+    return { url, secret };
+  }
+
+  async function sendGatewayCommand(command) {
+    const { action, exchange: venue } = command;
+    const { url, secret } = gatewayAddress(venue);
+    const body = JSON.stringify(command);
+    const timestamp = String(Date.now());
+    const nonce = crypto.randomUUID();
+    if (!secrets.has(venue)) {
+      secrets.set(venue, crypto.subtle.importKey("raw", encoder.encode(secret),
+        { name: "HMAC", hash: "SHA-256" }, false, ["sign"]));
+    }
+    const signature = [...new Uint8Array(await crypto.subtle.sign(
+      "HMAC", await secrets.get(venue), encoder.encode(`${timestamp}\n${nonce}\n${body}`),
+    ))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const response = await fetcher(new URL("/v1/command", url), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-gateway-ts": timestamp,
+        "x-gateway-nonce": nonce,
+        "x-gateway-signature": signature,
+      },
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(action === "create_order" ? 20_000 : 12_000),
+    });
+    let payloadResult;
+    try {
+      payloadResult = await response.json();
+    } catch {
+      throw fail("SURGE_GATEWAY_INVALID_RESPONSE");
+    }
+    if (!response.ok || payloadResult?.ok !== true || !("result" in payloadResult)) {
+      throw Object.assign(fail(String(payloadResult?.code ?? "SURGE_GATEWAY_COMMAND_FAILED")), {
+        status: response.status,
+        submissionPhase: payloadResult?.submissionPhase ?? null,
+        exchangeSubmissionAttempted: payloadResult?.exchangeSubmissionAttempted ?? null,
+      });
+    }
+    return payloadResult.result;
+  }
+
+  function gateway(venue, action, payload = {}) {
+    return sendGatewayCommand({ ...payload, action, exchange: venue });
+  }
+
+  async function gatewayHealth(venue) {
+    const { url } = gatewayAddress(venue);
+    const response = await fetcher(new URL("/health", url), {
+      method: "GET", redirect: "error", signal: AbortSignal.timeout(5000),
+    });
+    const value = await response.json();
+    if (!response.ok || value?.ok !== true || value?.build !== GATEWAY_BUILD ||
+        value.surge_order_gateway?.strategy !== STRATEGY ||
+        !Array.isArray(value.accepted_engine_versions) || !value.accepted_engine_versions.includes(GATEWAY_ENGINE) ||
+        value.keys_configured?.[venue] !== true) throw fail("SURGE_GATEWAY_BUILD_OR_KEY_UNVERIFIED");
+    return { writesEnabled: value.surge_order_gateway.enabled === true };
+  }
+
+  async function hasFreshEmptyOrders(venue, now = Date.now) {
+    const futures = venue === "binance_futures";
+    const result = await gateway(venue, futures ? "v18_open_orders" : "open_orders", futures ? { force_rest: true } : {});
+    if (!futures) {
+      if (!Array.isArray(result)) throw fail("SURGE_UPBIT_ORDERS_UNVERIFIED");
+      return result.length === 0;
+    }
+    const age = now() - Number(result?.observed_at_ms);
+    if (result?.complete !== true || !Array.isArray(result.orders) || !Array.isArray(result.algos) ||
+        !Number.isFinite(age) || age < -1000 || age > 15_000) throw fail("SURGE_FUTURES_ORDERS_UNVERIFIED");
+    return result.orders.length === 0 && result.algos.length === 0;
+  }
+
+  async function testOrderContract(venue) {
+    const result = await gateway(venue, "surge_order_test", { strategy: STRATEGY });
+    const symbol = venue === "upbit" ? "KRW-BTC" : "BTCUSDT";
+    if (result?.venue !== venue || result.market !== symbol || result.tested !== true || result.submitted !== false) {
+      throw fail("SURGE_ORDER_TEST_UNVERIFIED");
+    }
+  }
+
+  return {
+    gatewayHealth,
+    hasFreshEmptyOrders,
+    testOrderContract,
+    async portfolio(venue) {
+      const futures = venue === "binance_futures";
+      const result = await gateway(venue, futures ? "p10_portfolio" : "portfolio", futures ? { force_rest: true } : {});
+      const expectedQuote = venue === "upbit" ? "KRW" : "USDT";
+      if (result?.exchange !== venue || result?.quote_currency !== expectedQuote
+        || !Array.isArray(result.accounts)
+        || (futures && (!Array.isArray(result.positions) || result.positions_complete !== true))) {
+        throw fail("SURGE_PORTFOLIO_UNVERIFIED");
+      }
+      const assets = result.accounts.map((row) => ({
+        currency: row.currency,
+        available: valueOrThrow(row.balance, "INVALID_SURGE_ASSET_BALANCE", true),
+        locked: valueOrThrow(row.locked, "INVALID_SURGE_ASSET_LOCK", true),
+      }));
+      const positions = venue === "upbit"
+        ? assets.filter(({ currency, available, locked }) => currency !== "KRW" && available + locked > 0)
+          .map(({ currency, available, locked }) => ({
+            symbol: `KRW-${currency}`, side: "LONG", quantity: available + locked, available,
+          }))
+        : result.positions.map((row) => ({
+          symbol: marketCode(venue, row.market), side: row.side,
+          quantity: valueOrThrow(row.quantity, "INVALID_SURGE_POSITION_QUANTITY"),
+        }));
+      return {
+        equity: valueOrThrow(result.total_equity_quote, "INVALID_SURGE_EQUITY", true),
+        available: valueOrThrow(result.available_quote, "INVALID_SURGE_AVAILABLE", true),
+        assets, positions, activeSymbols: [...new Set(positions.map((row) => row.symbol))],
+        observation: result.observation ?? null,
+      };
+    },
+
+    async market({ venue, symbol }) {
+      const market = marketCode(venue, symbol);
+      const [quote, info] = await Promise.all([
+        gateway(venue, "quote", { market }),
+        venue === "binance_futures" ? gateway(venue, "symbol_info", { market }) : null,
+      ]);
+      if (quote?.exchange !== venue || quote?.market !== market || !quote.asks?.length || !quote.bids?.length
+        || (venue === "binance_futures" && (info?.symbol !== market || info.quote_asset !== "USDT"))) {
+        throw fail("SURGE_ORDERBOOK_UNVERIFIED");
+      }
+      const ask = valueOrThrow(quote.best_ask, "INVALID_SURGE_ASK");
+      const bid = valueOrThrow(quote.best_bid, "INVALID_SURGE_BID");
+      if (bid >= ask) throw fail("INVALID_SURGE_SPREAD");
+      const timestamp = valueOrThrow(quote.timing?.book_captured_at_ms ?? quote.timing?.received_at_ms,
+        "SURGE_QUOTE_TIMESTAMP_UNVERIFIED");
+      return {
+        ask, bid, price: valueOrThrow(quote.current, "INVALID_SURGE_QUOTE"), timestamp, observedAtMs: timestamp,
+        timestampSource: quote.timing.book_captured_at_ms == null ? "GATEWAY_RECEIPT" : "VENUE_BOOK",
+        quantityStep: info ? valueOrThrow(info.quantity_step, "INVALID_SURGE_LOT_STEP") : 1e-8,
+        minQuantity: info ? valueOrThrow(info.min_quantity, "INVALID_SURGE_MIN_QUANTITY") : 1e-8,
+        minNotional: info ? valueOrThrow(info.min_notional, "INVALID_SURGE_MIN_NOTIONAL") : 5_000,
+      };
+    },
+
+    async order({ venue, symbol, side, quantity, clientId, referencePrice, confirmCurrent }) {
+      if (typeof leaseToken !== "string" || !UUID.test(leaseToken) || typeof bindOrder !== "function") {
+        throw safePreSend("SURGE_ORDER_LEASE_REQUIRED");
+      }
+      const market = marketCode(venue, symbol);
+      const identifier = orderIdentifier(clientId);
+      if (!["BUY", "SELL"].includes(side)) throw safePreSend("INVALID_SURGE_ORDER_SIDE");
+      const size = valueOrThrow(quantity, "INVALID_SURGE_ORDER_QUANTITY");
+      const buy = side === "BUY";
+      const futures = venue === "binance_futures";
+      const order = {
+        market, identifier, side, quantity: size, type: buy ? "LIMIT" : "MARKET",
+        ...(buy ? { price: valueOrThrow(referencePrice, "INVALID_SURGE_ENTRY_LIMIT"), time_in_force: "IOC" } : {}),
+        ...(futures ? { position_side: "LONG", position_effect: buy ? "OPEN" : "CLOSE" } : {}),
+      };
+      const command = {
+        action: "create_order", exchange: venue, strategy: STRATEGY, engine_version: GATEWAY_ENGINE,
+        lease_token: leaseToken, order, ...(futures && buy ? { leverage: 3 } : {}),
+      };
+      try {
+        if (await bindOrder(command) !== true) throw safePreSend("SURGE_ORDER_BIND_REJECTED");
+      } catch (error) {
+        if (error?.code === "SURGE_ORDER_BIND_REJECTED") throw error;
+        // No gateway HTTP was issued even if the RPC response itself is ambiguous.
+        throw safePreSend("SURGE_ORDER_BIND_UNCONFIRMED");
+      }
+      if (typeof confirmCurrent !== "function" || confirmCurrent() !== true) {
+        throw safePreSend("SURGE_ORDER_STALE_AFTER_BIND");
+      }
+      const result = await sendGatewayCommand(command);
+      return normalizedOrder(result?.order, market, identifier, result);
+    },
+
+    async lookup({ venue, symbol, clientId }) {
+      const market = marketCode(venue, symbol);
+      const identifier = orderIdentifier(clientId);
+      try {
+        return normalizedOrder(await gateway(venue, "get_order", { market, identifier }), market, identifier);
+      } catch (error) {
+        if ((venue === "binance_futures" && error.code === "-2013")
+          || (venue === "upbit" && error.code === "order_not_found")) {
+          // A recent missing receipt is a lookup result, never permission to resubmit.
+          return { status: "NOT_FOUND", filledQty: 0, averagePrice: null, orderId: null, terminal: false };
+        }
+        throw error;
+      }
+    },
+  };
+}

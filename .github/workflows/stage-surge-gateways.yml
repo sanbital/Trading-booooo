@@ -1,0 +1,201 @@
+name: Stage joint surge gateways while trading is paused
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_marker:
+        type: string
+        required: true
+        description: STAGE_JOINT_SURGE_PAUSED_V1
+      expected_commit:
+        type: string
+        required: true
+        description: Full SHA of the reviewed commit on main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trading-boo-paused-surge-gateway-release
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.repository == 'sanbital/Trading-booooo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    env:
+      PROJECT_REF: etaajwpernzrcdrifdnw
+    steps:
+      - name: Require the reviewed main release
+        env:
+          RELEASE_MARKER: ${{ inputs.release_marker }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$RELEASE_MARKER" = STAGE_JOINT_SURGE_PAUSED_V1
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Verify the release image
+        run: |
+          set -euo pipefail
+          node gateway/stage-engine.mjs
+          node --check gateway/server.mjs
+          node --test gateway/*surge*.test.mjs supabase/functions/surge-trader/*.test.mjs
+          docker build --build-arg RELEASE_COMMIT="$GITHUB_SHA" -t surge-gateway-stage gateway
+          docker run -d --name surge-gate-boot -p 127.0.0.1:8099:8080 \
+            -e SURGE_GATEWAY_WRITE_ENABLED=false surge-gateway-stage >/dev/null
+          trap 'docker rm -f surge-gate-boot >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS --max-time 2 http://127.0.0.1:8099/health > "$RUNNER_TEMP/surge-boot.json" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          jq -e --arg commit "$GITHUB_SHA" '
+            .ok == true and .deployment_commit == $commit and .build == "2026-12-13-joint-surge-v1" and
+            .scheduler_enabled == false and .external_scheduler.enabled == false and
+            .surge_order_gateway.strategy == "JOINT_SURGE_V1" and
+            .surge_order_gateway.build_sha == $commit and .surge_order_gateway.enabled == false
+          ' "$RUNNER_TEMP/surge-boot.json" >/dev/null
+
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+
+      - name: Stage only the existing two gateway apps and verify read-only operation
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          UPBIT_APP: ${{ secrets.FLY_APP_NAME }}
+          FUTURES_APP: ${{ secrets.FLY_BINANCE_APP_NAME }}
+          LEARNING_ACCESS_TOKEN: ${{ secrets.LEARNING_ACCESS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          test -n "$FLY_API_TOKEN"
+          test "${#LEARNING_ACCESS_TOKEN}" -ge 32
+          test "$UPBIT_APP" = trading-booooo-sanbital-gateway
+          test "$FUTURES_APP" = trading-booooo
+
+          check_paused() {
+            node --input-type=module <<'JS'
+          const query = `
+            select s.mode, s.pause_new_entries, s.emergency_liquidation, r.live_enabled,
+                   r.strategy, public.surge_trader_can_run() as may_run,
+                   (select count(*)::int from cron.job where active) as active_jobs,
+                   (select count(*)::int from public.trading_scheduler_control where enabled) as enabled_legacy_schedulers,
+                   (select count(*)::int from cron.job where not active and
+                      jobname in ('joint-surge-entry-scan','joint-surge-position-tick')) as staged_jobs
+            from public.trading_settings s cross join public.surge_trader_runtime r
+            where s.id = 1 and r.singleton
+          `;
+          const response = await fetch(`https://api.supabase.com/v1/projects/${process.env.PROJECT_REF}/database/query`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${process.env.SUPABASE_ACCESS_TOKEN}`, "content-type": "application/json" },
+            body: JSON.stringify({ query, read_only: true }),
+            redirect: "error", signal: AbortSignal.timeout(15_000),
+          });
+          if (!response.ok) throw new Error(`PAUSE_QUERY_HTTP_${response.status}`);
+          const data = await response.json();
+          const row = Array.isArray(data) && data.length === 1 ? data[0] : null;
+          if (row?.mode !== "PAUSED" || row.pause_new_entries !== true || row.emergency_liquidation !== false
+              || row.live_enabled !== false || row.strategy !== "JOINT_SURGE_V1" || row.may_run !== false
+              || row.active_jobs !== 0 || row.staged_jobs !== 2 || row.enabled_legacy_schedulers !== 0) {
+            throw new Error("PAUSE_INTERLOCK_NOT_VERIFIED");
+          }
+          console.log("Supabase paused; legacy schedulers and both joint surge jobs disabled.");
+          JS
+          }
+
+          gateway_check() {
+            GATEWAY_APP="$1" EXCHANGE="$2" node --input-type=module <<'JS'
+          import { createHash, createHmac, randomUUID } from "node:crypto";
+          const app = process.env.GATEWAY_APP;
+          const exchange = process.env.EXCHANGE;
+          const expectedCommit = process.env.GITHUB_SHA;
+          const origin = `https://${app}.fly.dev`;
+          const secret = createHash("sha256").update(`gateway:${process.env.LEARNING_ACCESS_TOKEN}`).digest("hex");
+          const request = async (path, options = {}) => {
+            const response = await fetch(`${origin}${path}`, {
+              redirect: "error", signal: AbortSignal.timeout(10_000), ...options,
+            });
+            if (!response.ok) throw new Error(`GATEWAY_READ_HTTP_${response.status}`);
+            return response.json();
+          };
+          async function read(action) {
+            const body = JSON.stringify({ exchange, action });
+            const timestamp = String(Date.now());
+            const nonce = randomUUID();
+            const signature = createHmac("sha256", secret).update([timestamp, nonce, body].join("\n")).digest("hex");
+            const payload = await request("/v1/command", { method: "POST", body, headers: {
+              "content-type": "application/json", "x-gateway-ts": timestamp,
+              "x-gateway-nonce": nonce, "x-gateway-signature": signature,
+            } });
+            if (payload?.ok !== true) throw new Error("GATEWAY_READ_UNVERIFIED");
+            return payload.result;
+          }
+          try {
+            const health = await request("/health");
+            const surge = health?.surge_order_gateway;
+            if (health?.ok !== true || health.deployment_commit !== expectedCommit
+                || health.build !== "2026-12-13-joint-surge-v1"
+                || health.scheduler_enabled !== false || health.external_scheduler?.enabled !== false
+                || health.keys_configured?.[exchange] !== true || surge?.strategy !== "JOINT_SURGE_V1"
+                || surge.build_sha !== expectedCommit || surge.enabled !== true
+                || surge.authorization_configured !== true) {
+              throw new Error("LIVE_PAUSED_BUILD_NOT_VERIFIED");
+            }
+            const futures = exchange === "binance_futures";
+            const [portfolio, open] = await Promise.all([
+              read("portfolio"), read(futures ? "v18_open_orders" : "open_orders"),
+            ]);
+            if (portfolio?.exchange !== exchange || !Array.isArray(portfolio.accounts)
+                || !Number.isFinite(portfolio.available_quote) || !Number.isFinite(portfolio.total_equity_quote)
+                || (futures && (!Array.isArray(portfolio.positions) || portfolio.positions_complete === false))) {
+              throw new Error("PORTFOLIO_EVIDENCE_INCOMPLETE");
+            }
+            if (futures
+                ? open?.complete !== true || !Array.isArray(open.orders) || !Array.isArray(open.algos)
+                : !Array.isArray(open) || open.length >= 100) {
+              throw new Error("OPEN_ORDER_EVIDENCE_INCOMPLETE");
+            }
+            console.log(`${exchange}: reviewed build, strategy authorization, signed portfolio and open orders verified while paused.`);
+          } catch (error) {
+            const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|GATEWAY_READ_(HTTP_[0-9]{3}|UNVERIFIED))$/.test(error.message)
+              ? error.message : "GATEWAY_READ_FAILED";
+            console.error(`${exchange}: ${message}`);
+            process.exitCode = 1;
+          }
+          JS
+          }
+
+          stage_app() {
+            local app="$1" config="$2" exchange="$3" before after secret_names
+            check_paused
+            before="$(flyctl ips list --app "$app" | awk 'tolower($0) ~ /egress/ {print $2, $3, $4}' | sort)"
+            test -n "$before"
+            secret_names="$(flyctl secrets list --app "$app" --json)"
+            if ! jq -e 'any(.[]; (.Name // .name) == "SUPABASE_SERVICE_ROLE_KEY")' <<< "$secret_names" >/dev/null; then
+              FLY_DATABASE_KEY_APP="$app" SUPABASE_PROJECT_REF="$PROJECT_REF" \
+                node ops/execution-infra/stage-gateway-db-key.mjs
+            fi
+            (
+              cd gateway
+              flyctl deploy . --remote-only --ha=false --strategy rolling --app "$app" --config "$config" \
+                --build-arg RELEASE_COMMIT="$GITHUB_SHA" --env SURGE_GATEWAY_WRITE_ENABLED=true \
+                --env SCHEDULER_ENABLED=false --env V17_SHADOW_ENABLED=false
+            )
+            after="$(flyctl ips list --app "$app" | awk 'tolower($0) ~ /egress/ {print $2, $3, $4}' | sort)"
+            test "$before" = "$after"
+            check_paused
+            gateway_check "$app" "$exchange"
+          }
+
+          check_paused
+          trap 'check_paused' EXIT
+          stage_app "$UPBIT_APP" fly.toml upbit
+          stage_app "$FUTURES_APP" fly.binance.toml binance_futures

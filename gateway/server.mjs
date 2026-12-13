@@ -1,4 +1,5 @@
 import { createInFlightRead } from "./venue-read-flight.mjs";
+import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
 import {createVenueReadCache} from './venue-read-cache.mjs';
 import {startAccountStream,conservativeStreamAccount} from './futures-account-stream.mjs';
 import {startExecutionStreams} from './futures-market-stream.mjs';
@@ -47,7 +48,7 @@ const VERSION = "8.0.3-P10-REGIME-ROUTER-V3-SAFE-EXIT";
  *
  * Bump this on every gateway release.
  */
-const GATEWAY_BUILD = "2026-10-04-stream-reads-2";
+const GATEWAY_BUILD = "2026-12-13-joint-surge-v1";
 // Keep exactly one audited previous protocol revision during the rolling cutover. Both the
 // old engine/new gateway and new engine/old gateway therefore remain order-compatible;
 // arbitrary or older revisions stay rejected.
@@ -67,6 +68,12 @@ const SUPABASE_URL = env("SUPABASE_URL").replace(/\/$/, "");
 const AUTOTRADE_TOKEN = env("AUTOTRADE_ACCESS_TOKEN");
 const ORDER_WRITER_REQUIRED = boolEnv("ORDER_WRITER_REQUIRED", false);
 const writerDatabase = { url: SUPABASE_URL, key: env("SUPABASE_SERVICE_ROLE_KEY") };
+const SURGE_GATEWAY_WRITE_ENABLED = boolEnv("SURGE_GATEWAY_WRITE_ENABLED", false);
+const surgeOrderAuthority = createSurgeOrderAuthority({
+  enabled: SURGE_GATEWAY_WRITE_ENABLED,
+  protocol: VERSION,
+  rpc: createSurgeRpc(writerDatabase),
+});
 const orderWriterFence = createOrderWriterFence({
   required: ORDER_WRITER_REQUIRED,
   authorize: createGatewayAuthorizer(writerDatabase),
@@ -429,7 +436,7 @@ async function upbitRequest(method, path, { query = {}, body = null, timeoutMs =
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, {
+    const request = {
       method,
       signal: controller.signal,
       headers: {
@@ -438,7 +445,10 @@ async function upbitRequest(method, path, { query = {}, body = null, timeoutMs =
         ...(body ? { "Content-Type": "application/json; charset=utf-8" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-    });
+    };
+    const mutation = { venue: "upbit", method, path, parameters };
+    if (await surgeOrderAuthority.beforeMutation(mutation)) surgeOrderAuthority.markAttempt(mutation);
+    const response = await fetch(url, request);
     try {
       const parsed = await parseResponse(response, "Upbit");
       return { data: parsed.data, remainingReq: parsed.headers.get("remaining-req") };
@@ -559,13 +569,16 @@ async function binanceRequest(
   try {
     // Sign BEFORE the DB gate: if this process is suspended afterwards the venue's
     // unchanged 5s recvWindow rejects that old signed request on resume.
-    await beforeExchangeMutation({ required: ORDER_WRITER_REQUIRED, venue, method, path });
+    const mutation = { venue, method, path, parameters };
+    const surgeMutation = await surgeOrderAuthority.beforeMutation(mutation);
+    if (!surgeMutation) await beforeExchangeMutation({ required: ORDER_WRITER_REQUIRED, venue, method, path });
     beforeSend?.();
     if(venue==='binance_futures'&&!['GET','HEAD'].includes(method)&&path!=='/fapi/v1/order/test'){
      completeMutation=futuresAccountStream?.beginMutation()??null;
      futuresReadCache.invalidate('account-recovery');futuresReadCache.invalidate('orders-recovery');
     }
-    markExchangeMutationAttempt({venue,method,path});
+    if (surgeMutation) surgeOrderAuthority.markAttempt(mutation);
+    else markExchangeMutationAttempt({venue,method,path});
     const response = await fetch(
       `${binanceHost(venue)}${path}?${payload}&signature=${signature}`,
       {
@@ -1347,13 +1360,17 @@ async function futuresPositionSideDual() {
 async function ensureFuturesLeverage(symbol, leverage) {
   const market = validateBinanceSymbol(symbol);
   const target = validateFuturesLeverage(leverage);
-  if (futuresLeverageApplied.get(market) === target) {
+  const scoped = surgeOrderAuthority.inScope();
+  if (!scoped && futuresLeverageApplied.get(market) === target) {
     return { symbol: market, leverage: target, changed: false };
   }
   const data = (await futuresRequest("POST", "/fapi/v1/leverage", {
     symbol: market,
     leverage: target,
   })).data;
+  if (scoped && (Number(data?.leverage) !== target || data?.symbol !== market)) {
+    throw Object.assign(new Error("SURGE_LEVERAGE_UNVERIFIED"), { code: "SURGE_LEVERAGE_UNVERIFIED", status: 503 });
+  }
   const applied = Number(data?.leverage) || target;
   futuresLeverageApplied.set(market, applied);
   return {
@@ -1398,6 +1415,7 @@ function conformFuturesOrder(
   info,
   dualPositionSide,
   leverage = DEFAULT_FUTURES_LEVERAGE,
+  minEntryMarginUsdt = FUTURES_MIN_ENTRY_MARGIN_USDT,
 ) {
   const side = String(payload.side || "").toUpperCase();
   const type = String(payload.type || payload.ord_type || "").toUpperCase();
@@ -1440,10 +1458,10 @@ function conformFuturesOrder(
     }
     if (intent.effect === "OPEN") {
       const entryLeverage = validateFuturesLeverage(leverage);
-      const minimumEntryNotional = FUTURES_MIN_ENTRY_MARGIN_USDT * entryLeverage;
+      const minimumEntryNotional = minEntryMarginUsdt * entryLeverage;
       if (notional + 1e-9 < minimumEntryNotional) {
         throw new Error(
-          `Binance futures entry requires at least ${FUTURES_MIN_ENTRY_MARGIN_USDT} USDT margin (${minimumEntryNotional} USDT notional at ${entryLeverage}x); got ${notional}`,
+          `Binance futures entry requires at least ${minEntryMarginUsdt} USDT margin (${minimumEntryNotional} USDT notional at ${entryLeverage}x); got ${notional}`,
         );
       }
       enforceBuyCaps("binance_futures", notional);
@@ -1626,23 +1644,40 @@ async function binanceFuturesGetOrder(
     : normalized;
 }
 
+async function surgeFuturesEntryObservation(symbol) {
+  if (!FUTURES_STREAM_READS) {
+    throw Object.assign(new Error("SURGE_ACCOUNT_STREAM_REQUIRED"), { code: "SURGE_ACCOUNT_STREAM_REQUIRED", status: 503 });
+  }
+  const { account, orders, algos, observation } = await streamReadOrRecovery();
+  if (account.positions.some((position) => position.symbol === symbol && Number(position.positionAmt) !== 0) ||
+    [...orders, ...algos].some((order) => order.symbol === symbol)) {
+    throw Object.assign(new Error("SURGE_FUTURES_EXPOSURE_CHANGED"), { code: "SURGE_FUTURES_EXPOSURE_CHANGED", status: 409 });
+  }
+  return observation;
+}
+
 async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverage = null,accountStream=null) {
   const [info,dual] = await Promise.all([binanceFuturesExchangeInfo(payload.market),futuresPositionSideDual()]);
   const intent = resolveFuturesIntent(payload);
   const openingLeverage = intent.effect === "OPEN"
     ? validateFuturesLeverage(leverage ?? payload.leverage ?? DEFAULT_FUTURES_LEVERAGE)
     : null;
+  const scoped = surgeOrderAuthority.inScope();
   const conformed = conformFuturesOrder(
     payload,
     info,
     dual,
     openingLeverage ?? DEFAULT_FUTURES_LEVERAGE,
+    scoped ? 0 : FUTURES_MIN_ENTRY_MARGIN_USDT,
   );
   // Leverage is a property of the symbol, not of the order, so it must be in place before
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
+  const surgeEntry = scoped && conformed.intent.effect === "OPEN";
+  if (surgeEntry) await surgeFuturesEntryObservation(info.symbol);
   if (conformed.intent.effect === "OPEN") {
     await ensureFuturesLeverage(info.symbol, openingLeverage);
   }
+  const orderObservation = surgeEntry ? await surgeFuturesEntryObservation(info.symbol) : accountStream?.observation;
   let normalized;
   let rawAcknowledgement;
   try {
@@ -1650,7 +1685,7 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
       timeoutMs: 12_000,
       beforeSend:(FUTURES_STREAM_READS&&intent.effect==='OPEN')||accountStream?.required===true?()=>{
        if(!futuresAccountStream)throw Object.assign(Error('ACCOUNT_STREAM_STARTING'),{status:503,exchangeSubmissionAttempted:false,submissionPhase:'PRE_SEND'});
-       futuresAccountStream.assertSubmission(accountStream.observation);
+       futuresAccountStream.assertSubmission(orderObservation);
       }:null,
     })).data;
   } catch (error) {
@@ -2503,7 +2538,41 @@ if (V17_SHADOW_ENABLED) {
   })();
 }
 
+async function surgeNativeOrderTest(command) {
+  if (command.strategy !== SURGE_STRATEGY ||
+    !["upbit", "binance_futures"].includes(command.exchange) ||
+    Object.keys(command).some((key) => !["action", "exchange", "strategy"].includes(key))) {
+    throw Object.assign(new Error("SURGE_ORDER_TEST_CONTRACT_INVALID"), { code: "SURGE_ORDER_TEST_CONTRACT_INVALID" });
+  }
+  const venue = command.exchange;
+  const identifier = "tb-surge-test-" + crypto.randomUUID().replaceAll("-", "").slice(0, 20);
+  if (venue === "upbit") {
+    const market = "KRW-BTC";
+    const price = Number((await quote(venue, market)).best_ask);
+    if (!(price > 0)) throw new Error("SURGE_ORDER_TEST_QUOTE_INVALID");
+    const quantity = Math.ceil(5_001 / price * 1e8) / 1e8;
+    const tested = await upbitOrderTest({ market, identifier, side: "BUY", type: "LIMIT", quantity, price,
+      time_in_force: "IOC" });
+    if (tested?.market !== market) throw new Error("SURGE_ORDER_TEST_RESPONSE_INVALID");
+    return { venue, market, tested: true, submitted: false };
+  }
+  const market = "BTCUSDT";
+  const [info, dual, marketQuote] = await Promise.all([
+    binanceFuturesExchangeInfo(market), futuresPositionSideDual(), quote(venue, market),
+  ]);
+  const price = Number(marketQuote.best_ask);
+  if (!(price > 0) || !(info.quantity_step > 0)) throw new Error("SURGE_ORDER_TEST_QUOTE_INVALID");
+  const minimum = info.min_notional ?? 0;
+  const quantity = Math.ceil(Math.max(info.min_quantity, minimum * 1.01 / price) / info.quantity_step) *
+    info.quantity_step;
+  const { order } = conformFuturesOrder({ market, identifier, side: "BUY", type: "LIMIT", quantity, price,
+    time_in_force: "IOC", position_side: "LONG", position_effect: "OPEN" }, info, dual, 3, 0);
+  await futuresRequest("POST", "/fapi/v1/order/test", order, { timeoutMs: 8000 });
+  return { venue, market, tested: true, submitted: false };
+}
+
 const READ_ONLY_ACTIONS = new Set([
+    "surge_order_test",
     "portfolio", "v18_open_orders", "v18_entry_never_placed_proof",
     "futures_position_mode", "p10_portfolio", "accounts", "quote",
     "p10_quotes", "symbol_info", "get_order", "order_history",
@@ -2519,7 +2588,7 @@ function assertReadOnlyAction(command) {
 }
 
 async function handleCommand(command) {
-  assertReadOnlyAction(command);
+  if (!surgeOrderAuthority.inScope(command)) assertReadOnlyAction(command);
   const exchange = validateExchange(command?.exchange);
   const futures = isBinanceFutures(exchange);
   if (command?.action === "v17_shadow_positions") {
@@ -2536,6 +2605,8 @@ async function handleCommand(command) {
     return v17StopCommand(command.action, command);
   }
   switch (String(command?.action || "")) {
+    case "surge_order_test":
+      return surgeNativeOrderTest(command);
     case "portfolio":
       if (futures) return binanceFuturesPortfolio();
       return exchange === "upbit" ? upbitPortfolio() : binancePortfolio();
@@ -2884,6 +2955,13 @@ export function createServer() {
           },
           build: GATEWAY_BUILD,
           deployment_commit: process.env.RELEASE_COMMIT ?? "unknown",
+          surge_order_gateway: {
+            strategy: SURGE_STRATEGY,
+            build_sha: process.env.SURGE_GATEWAY_BUILD_SHA ?? process.env.RELEASE_COMMIT ?? "unknown",
+            enabled: SURGE_GATEWAY_WRITE_ENABLED,
+            authorization_configured: Boolean(SHARED_SECRET && writerDatabase.url && writerDatabase.key),
+            native_order_test: true,
+          },
           capabilities: {
             writer_http_fencing: true,
             p10_top_of_book_batch: true,
@@ -2919,8 +2997,15 @@ export function createServer() {
         return sendJson(res, verification.status, { error: verification.error });
       }
       const command = raw ? JSON.parse(raw) : {};
-      assertReadOnlyAction(command);
-      const result = await orderWriterFence.run(command, () => handleCommand(command));
+      let result;
+      if (isSurgeOrder(command)) {
+        result = await surgeOrderAuthority.run(command, () => handleCommand(command));
+      } else {
+        assertReadOnlyAction(command);
+        result = command?.action === "surge_order_test"
+          ? await handleCommand(command)
+          : await orderWriterFence.run(command, () => handleCommand(command));
+      }
       return sendJson(res, 200, { ok: true, result, version: VERSION });
     } catch (error) {
       console.error("gateway request failed", error);

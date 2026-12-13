@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import test from "node:test";
+import { createVenue, GATEWAY_BUILD, GATEWAY_ENGINE, STRATEGY } from "./venue.mjs";
+
+const env = Object.freeze({
+  ORDER_GATEWAY_URL: "https://spot.example.test",
+  GATEWAY_SHARED_SECRET: "a".repeat(32),
+  BINANCE_FUTURES_ORDER_GATEWAY_URL: "https://futures.example.test",
+  BINANCE_FUTURES_GATEWAY_SHARED_SECRET: "b".repeat(32),
+});
+const clientId = "tb-surge-fixture";
+const leaseToken = "72fd24a6-00b3-4ee9-a712-e2d598deb534";
+
+function signedGateway({ upbit = false, handle }) {
+  const origin = upbit ? env.ORDER_GATEWAY_URL : env.BINANCE_FUTURES_ORDER_GATEWAY_URL;
+  const secret = upbit ? env.GATEWAY_SHARED_SECRET : env.BINANCE_FUTURES_GATEWAY_SHARED_SECRET;
+  return (url, request) => {
+    assert.equal(String(url), `${origin}/v1/command`);
+    const headers = new Headers(request.headers);
+    const input = [headers.get("x-gateway-ts"), headers.get("x-gateway-nonce"), request.body].join("\n");
+    assert.equal(headers.get("x-gateway-signature"), createHmac("sha256", secret).update(input).digest("hex"));
+    assert.equal(request.redirect, "error");
+    return handle(JSON.parse(request.body));
+  };
+}
+
+test("signed read uses the futures host and validates native lot and timestamp", async () => {
+  const market = "DATAIPUSDT";
+  const timestamp = 1797133200050;
+  const venue = createVenue(env, signedGateway({ handle(command) {
+    assert.equal(command.market, market);
+    assert.equal(command.exchange, "binance_futures");
+    if (command.action === "symbol_info") return Response.json({ ok: true, result: {
+      symbol: market, quote_asset: "USDT", quantity_step: 0.1, min_quantity: 1, min_notional: 5,
+    }});
+    assert.equal(command.action, "quote");
+    return Response.json({ ok: true, result: {
+      exchange: "binance_futures", market, current: 4.01, best_bid: 4, best_ask: 4.02,
+      asks: [{}], bids: [{}], timing: { received_at_ms: timestamp },
+    }});
+  } }));
+  assert.deepEqual(await venue.market({ venue: "binance_futures", symbol: market }), {
+    ask: 4.02, bid: 4, price: 4.01, timestamp, observedAtMs: timestamp,
+    timestampSource: "GATEWAY_RECEIPT", quantityStep: 0.1, minQuantity: 1, minNotional: 5,
+  });
+});
+
+test("Upbit assets use the spot gateway and contribute occupied symbols", async () => {
+  const venue = createVenue(env, signedGateway({ upbit: true, handle(command) {
+    assert.equal(command.action, "portfolio");
+    assert.equal(command.exchange, "upbit");
+    return Response.json({ ok: true, result: {
+      exchange: "upbit", quote_currency: "KRW", total_equity_quote: 15000, available_quote: 10000,
+      accounts: [{ currency: "KRW", balance: "10000", locked: "0" }, { currency: "DATA", balance: "2", locked: "1" }],
+    }});
+  } }));
+  const result = await venue.portfolio("upbit");
+  assert.equal(result.equity, 15000);
+  assert.equal(result.available, 10000);
+  assert.deepEqual(result.activeSymbols, ["KRW-DATA"]);
+  assert.deepEqual(result.positions, [{ symbol: "KRW-DATA", side: "LONG", quantity: 3, available: 2 }]);
+});
+
+test("writes are blocked before fetch when the lease is missing, bind fails, or evidence expires", async () => {
+  const offline = () => assert.fail("must refuse before transport");
+  const args = {
+    venue: "binance_futures", symbol: "DATAIPUSDT", side: "BUY", quantity: 2,
+    clientId, referencePrice: 4, confirmCurrent: () => true,
+  };
+  await assert.rejects(createVenue(env, offline).order(args), { code: "SURGE_ORDER_LEASE_REQUIRED" });
+  const rejected = createVenue(env, offline, { leaseToken, bindOrder: async () => false });
+  await assert.rejects(rejected.order(args), { code: "SURGE_ORDER_BIND_REJECTED", submissionPhase: "PRE_SEND",
+    exchangeSubmissionAttempted: false });
+  const expired = createVenue(env, offline, { leaseToken, bindOrder: async () => true });
+  await assert.rejects(expired.order({ ...args, confirmCurrent: () => false }),
+    { code: "SURGE_ORDER_STALE_AFTER_BIND", submissionPhase: "PRE_SEND", exchangeSubmissionAttempted: false });
+});
+
+test("binds the exact wire command and decodes a nested gateway acknowledgement", async () => {
+  const symbol = "DATAIPUSDT";
+  const wire = [];
+  const bindings = [];
+  const venue = createVenue(env, signedGateway({ handle(command) {
+    assert.deepEqual(command, bindings[wire.length]);
+    wire.push(command);
+    return Response.json({ ok: true, result: { order: {
+      market: symbol, client_order_id: clientId, exchange_order_id: 900, executed_volume: 2,
+      average_price: 4, status: "FILLED",
+    }, reconciliation_pending: command.order.side === "SELL" } });
+  } }), { leaseToken, bindOrder: async (command) => { bindings.push(structuredClone(command)); return true; } });
+  const common = { venue: "binance_futures", symbol, quantity: 2, clientId, confirmCurrent: () => true };
+  assert.deepEqual(await venue.order({ ...common, side: "BUY", referencePrice: 4 }), {
+    status: "FILLED", filledQty: 2, averagePrice: 4, orderId: "900", terminal: true,
+  });
+  const review = await venue.order({ ...common, side: "SELL" });
+  assert.equal(review.terminal, false);
+  assert.equal(review.reconciliationPending, true);
+  assert.equal(wire[0].engine_version, GATEWAY_ENGINE);
+  assert.equal(wire[0].strategy, STRATEGY);
+  assert.equal(wire[0].lease_token, leaseToken);
+  assert.equal(wire[0].leverage, 3);
+  assert.equal(wire[0].order.type, "LIMIT");
+  assert.equal(wire[0].order.time_in_force, "IOC");
+  assert.equal(wire[0].order.position_effect, "OPEN");
+  assert.equal(wire[0].writer, undefined);
+  assert.equal(wire[1].order.type, "MARKET");
+  assert.equal(wire[1].order.position_effect, "CLOSE");
+  assert.equal(wire[1].order.position_side, "LONG");
+  assert.equal(wire[1].leverage, undefined);
+});
+
+test("uses Upbit limit IOC and market quantity without futures order fields", async () => {
+  const wire = [];
+  const venue = createVenue(env, signedGateway({ upbit: true, handle(command) {
+    wire.push(command);
+    return Response.json({ ok: true, result: { order: {
+      market: "KRW-DATA", client_order_id: clientId, exchange_order_id: "upbit-id",
+      executed_volume: 10, average_price: 1100, status: "FILLED",
+    } } });
+  } }), { leaseToken, bindOrder: async () => true });
+  const common = { venue: "upbit", symbol: "KRW-DATA", quantity: 10, clientId, confirmCurrent: () => true };
+  assert.equal((await venue.order({ ...common, side: "BUY", referencePrice: 1100 })).averagePrice, 1100);
+  await venue.order({ ...common, side: "SELL" });
+  assert.deepEqual(wire[0].order, { market: "KRW-DATA", identifier: clientId, side: "BUY", quantity: 10,
+    type: "LIMIT", price: 1100, time_in_force: "IOC" });
+  assert.deepEqual(wire[1].order, { market: "KRW-DATA", identifier: clientId, side: "SELL", quantity: 10, type: "MARKET" });
+  assert.equal(wire[0].leverage, undefined);
+});
+
+test("preflight checks the gateway build, and counts futures conditional orders", async () => {
+  const signed = signedGateway({ handle(command) {
+    assert.deepEqual(command, { action: "v18_open_orders", exchange: "binance_futures", force_rest: true });
+    return Response.json({ ok: true, result: {
+      orders: [], algos: [{}], complete: true, observed_at_ms: 1_000_000,
+    } });
+  } });
+  const venue = createVenue(env, (url, request) => {
+    if (url.pathname !== "/health") return signed(url, request);
+    assert.equal(request.method, "GET");
+    return Response.json({ ok: true, build: GATEWAY_BUILD, keys_configured: { binance_futures: true },
+      accepted_engine_versions: [GATEWAY_ENGINE], surge_order_gateway: { strategy: STRATEGY, enabled: false } });
+  });
+  assert.deepEqual(await venue.gatewayHealth("binance_futures"), { writesEnabled: false });
+  assert.equal(await venue.hasFreshEmptyOrders("binance_futures", () => 1_000_001), false);
+  await assert.rejects(venue.hasFreshEmptyOrders("binance_futures", () => 1_015_001),
+    { code: "SURGE_FUTURES_ORDERS_UNVERIFIED" });
+});
+
+test("uses forced native futures account evidence and a venue-fixed unsubmitted order test", async () => {
+  const venue = createVenue(env, signedGateway({ handle(command) {
+    if (command.action === "p10_portfolio") {
+      assert.equal(command.force_rest, true);
+      return Response.json({ ok: true, result: { exchange: "binance_futures", quote_currency: "USDT",
+        accounts: [{ currency: "USDT", balance: 100, locked: 0 }], available_quote: 100, total_equity_quote: 100,
+        positions_complete: true, positions: [], observation: { source: "BINANCE_ACCOUNT_REST", received_at_ms: 1_000 },
+      } });
+    }
+    assert.deepEqual(command, { action: "surge_order_test", exchange: "binance_futures", strategy: STRATEGY });
+    return Response.json({ ok: true, result: { venue: "binance_futures", market: "BTCUSDT", tested: true, submitted: false } });
+  } }));
+  assert.equal((await venue.portfolio("binance_futures")).observation.source, "BINANCE_ACCOUNT_REST");
+  await venue.testOrderContract("binance_futures");
+
+  const spot = createVenue(env, signedGateway({ upbit: true, handle(command) {
+    assert.deepEqual(command, { action: "surge_order_test", exchange: "upbit", strategy: STRATEGY });
+    return Response.json({ ok: true, result: { venue: "upbit", market: "KRW-BTC", tested: true, submitted: true } });
+  } }));
+  await assert.rejects(spot.testOrderContract("upbit"), { code: "SURGE_ORDER_TEST_UNVERIFIED" });
+});
+
+test("typed missing lookup stays nonterminal and authentication errors propagate", async () => {
+  const query = { venue: "upbit", symbol: "KRW-DATA", clientId };
+  const missing = createVenue(env, signedGateway({ upbit: true, handle: () => Response.json(
+    { ok: false, code: "order_not_found" }, { status: 404 },
+  ) }));
+  assert.deepEqual(await missing.lookup(query), {
+    status: "NOT_FOUND", filledQty: 0, averagePrice: null, orderId: null, terminal: false,
+  });
+  const denied = createVenue(env, signedGateway({ upbit: true, handle: () => Response.json(
+    { ok: false, error: "invalid gateway signature" }, { status: 401 },
+  ) }));
+  await assert.rejects(denied.lookup(query), { code: "SURGE_GATEWAY_COMMAND_FAILED", status: 401 });
+});
