@@ -161,7 +161,8 @@ export async function runLocked({
     try {
       response = await venue.order({ ...position.pending, confirmCurrent: stillCurrent });
     } catch (error) {
-      if (error.exchangeSubmissionAttempted === false && error.submissionPhase === "PRE_SEND") {
+      if (error.code !== "SURGE_ORDER_CLAIM_DENIED" && error.exchangeSubmissionAttempted === false &&
+        error.submissionPhase === "PRE_SEND") {
         await settle(position, { status: "REJECTED", terminal: true, filledQty: 0, averagePrice: null, orderId: null });
       }
       result.errors.push({ asset: position.asset, stage: "SUBMIT", code: error.code ?? "SUBMISSION_UNCONFIRMED" });
