@@ -38,6 +38,15 @@ function comparePrice(value, threshold) {
   return Math.sign(value - threshold);
 }
 
+export function entryBookRejection(venue, { bid, ask }, { high, close }) {
+  const midpoint = (bid + ask) / 2;
+  const highFloor = venue === "upbit" ? 0.99 : 0.985;
+  if ((ask - bid) / midpoint > 0.0025) return "ENTRY_SPREAD_TOO_WIDE";
+  if (comparePrice(midpoint, high * highFloor) < 0) return "ENTRY_PULLED_BACK_FROM_HIGH";
+  if (comparePrice(ask, close * 1.0075) > 0) return "ENTRY_EXTENDED_FROM_CLOSE";
+  return null;
+}
+
 export function sizeEntry({
   equity, available, venue, ask, quantityStep, minQuantity = 0, minNotional = 0,
 }) {

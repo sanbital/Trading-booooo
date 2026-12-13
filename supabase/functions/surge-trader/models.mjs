@@ -1,3 +1,5 @@
+import { entryBookRejection } from "./risk.mjs";
+
 const BINANCE = "https://fapi.binance.com";
 const UPBIT = "https://api.upbit.com";
 const MINUTE_MS = 60_000;
@@ -180,8 +182,7 @@ function upbitBook(raw, flow, nowMs) {
     bid: positive(top?.bid_price), ask: positive(top?.ask_price),
     bidSize: positive(top?.bid_size), askSize: positive(top?.ask_size),
   }, nowMs);
-  if (!book || book.spread > 0.0025 || (book.ask + book.bid) / 2 < flow.high * 0.99 ||
-      book.ask > flow.close * 1.0075) return null;
+  if (!book || entryBookRejection("upbit", book, flow)) return null;
   return book;
 }
 
@@ -192,8 +193,7 @@ function futuresBook(raw, symbol, flow, nowMs) {
     bid: positive(raw.bidPrice), ask: positive(raw.askPrice),
     bidSize: positive(raw.bidQty), askSize: positive(raw.askQty),
   }, nowMs);
-  if (!book || book.spread > 0.0025 || (book.ask + book.bid) / 2 < flow.high * 0.985 ||
-      book.ask > flow.close * 1.0075) return null;
+  if (!book || entryBookRejection("binance_futures", book, flow)) return null;
   return book;
 }
 

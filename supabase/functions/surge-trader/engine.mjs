@@ -1,4 +1,4 @@
-import { decideExit, POLICY, sizeEntry } from "./risk.mjs";
+import { decideExit, entryBookRejection, POLICY, sizeEntry } from "./risk.mjs";
 
 const FUTURES = "binance_futures";
 const SPOT = "upbit";
@@ -28,6 +28,7 @@ const FUTURES_SYMBOL = /^[A-Z0-9]{1,24}USDT$/;
 function candidateIsValid(candidate) {
   if (!candidate || !/^[\p{L}\p{N}_]{1,32}$/u.test(candidate.asset ?? "") ||
     !Number.isFinite(candidate.score) || !positive(candidate.referenceAsk) ||
+      !positive(candidate.details?.flow?.high) || !positive(candidate.details?.flow?.close) ||
     (candidate.upbitMarket != null && !UPBIT_MARKET.test(candidate.upbitMarket)) ||
     (candidate.futuresSymbol != null && !FUTURES_SYMBOL.test(candidate.futuresSymbol))) return false;
   if (candidate.venue === SPOT) {
@@ -275,6 +276,13 @@ export async function runLocked({
       }
       if (!nearOrBelow(quote.ask, candidate.referenceAsk)) {
         result.skipped.push({ asset, reason: "ENTRY_ASK_MOVED_ABOVE_SIGNAL" });
+        continue;
+      }
+      const flow = candidate.details.flow;
+      const bookRejection = entryBookRejection(route, quote, flow);
+      if (bookRejection) {
+        result.skipped.push({ asset, reason: bookRejection, bid: quote.bid, ask: quote.ask,
+          high: flow.high, close: flow.close });
         continue;
       }
       const size = sizeEntry({ ...portfolio, ...quote, venue: route });

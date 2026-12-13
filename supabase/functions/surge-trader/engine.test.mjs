@@ -7,7 +7,8 @@ const mkCandidate = (asset, more = {}) => {
   const venue = more.venue ?? "upbit";
   return {
     asset, venue, symbol: venue === "upbit" ? "KRW-" + asset : asset + "USDT",
-    closeMs: now - 5000, expiresAtMs: now + 80_000, referenceAsk: 100, score: 3, ...more,
+    closeMs: now - 5000, expiresAtMs: now + 80_000, referenceAsk: 100, score: 3,
+    details: { flow: { high: 100.5, close: 100 } }, ...more,
   };
 };
 const fill = (filledQty, averagePrice = 100, status = "FILLED") => ({
@@ -28,7 +29,7 @@ function rig(more = {}) {
       return { equity: 1000, available: 1000 };
     },
     async market() {
-      return { ask: 100, bid: 99, quantityStep: 0.01, observedAtMs: now };
+      return { ask: 100, bid: 99.9, quantityStep: 0.01, observedAtMs: now };
     },
     async order(request) {
       requests.push(request);
@@ -75,6 +76,28 @@ test("does not call order if paused after intent was saved and leaves no unsent 
   assert.equal(h.snapshots.length, 2);
   assert.ok(h.snapshots[0].positions[0].pending.clientId);
   assert.equal(h.state.positions.length, 0);
+});
+
+test("a fresh cheaper ask cannot bypass the spread or retreat limits before order intent", async () => {
+  const h = rig({ venue: {
+    async market({ venue }) {
+      const book = venue === "binance_futures" ? { bid: 0.1350, ask: 0.1351 } : { bid: 99.7, ask: 100 };
+      return { ...book, quantityStep: 0.01, observedAtMs: now };
+    },
+  } });
+  const outcome = await runLocked({
+    ...h.env,
+    candidates: [
+      mkCandidate("ARK", { venue: "binance_futures", referenceAsk: 0.1355,
+        details: { flow: { high: 0.1375, close: 0.1357 } } }),
+      mkCandidate("AAA"),
+    ],
+  });
+  assert.deepEqual(Object.fromEntries(outcome.skipped.map(({ asset, reason }) => [asset, reason])), {
+    ARK: "ENTRY_PULLED_BACK_FROM_HIGH", AAA: "ENTRY_SPREAD_TOO_WIDE",
+  });
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.snapshots.length, 0);
 });
 
 test("never resubmits timed-out or not-found orders and later applies one terminal cumulative fill", async () => {
@@ -180,7 +203,7 @@ test("an independent unlisted signal reads only its native venue", async () => {
         async market(request) {
           quoteReads.push(request);
           assert.equal(request.venue, route);
-          return { ask: 100, bid: 99, quantityStep: 0.01, observedAtMs: now };
+          return { ask: 100, bid: 99.9, quantityStep: 0.01, observedAtMs: now };
         },
       },
     });

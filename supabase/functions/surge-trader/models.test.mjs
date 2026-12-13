@@ -112,6 +112,41 @@ test("normalizes common aliases without requiring a counterpart and respects gat
   assert.equal(upbitMarkets([upbitMarket("DATA", "Streamr")])[0].asset, "UPBIT_DATA");
 });
 
+test("the ARK 17:50 KST surge is screened out before loading the book", async () => {
+  const closeMs = Date.parse("2026-12-13T17:50:00+09:00");
+  // Last six official Binance candles, with the preceding hour's turnover total.
+  const recent = [
+    [0.1294, 0.1280, 173432.1321, 78105.4428],
+    [0.1318, 0.1315, 253132.8452, 161180.3974],
+    [0.1349, 0.1322, 390521.1708, 205225.2123],
+    [0.1363, 0.1354, 372203.2197, 181566.4179],
+    [0.1375, 0.1360, 361396.6005, 171961.2607],
+    [0.1372, 0.1357, 291123.5138, 139190.1131],
+  ];
+  const averageTurnover = 4011399.0866 / 60;
+  const bars = Array.from({ length: 66 }, (_, i) => {
+    const open = closeMs - (66 - i) * MINUTE;
+    const [high, close, quote, bought] = recent[i - 60] ?? [0.129, 0.128, averageTurnover, averageTurnover / 2];
+    return [open, null, high, null, close, null, open + MINUTE - 1, quote, null, null, bought];
+  });
+  const calls = [];
+  const { candidates, coverage } = await scanSurges({
+    venue: "binance_futures", closeMs, nowMs: closeMs + 10_000,
+    fetcher: async (href) => {
+      const path = new URL(href).pathname;
+      calls.push(path);
+      if (path === "/fapi/v1/exchangeInfo") return Response.json({ symbols: [futureMarket("ARK")] });
+      if (path === "/fapi/v1/klines") return Response.json(bars);
+      if (path === "/v1/market/all") return Response.json([]);
+      assert.fail(`Unexpected ARK replay endpoint: ${path}`);
+    },
+  });
+  assert.equal(coverage.candleQualified, 1);
+  assert.equal(coverage.buyPressureRejected.belowMajority, 1);
+  assert.ok(!calls.includes("/fapi/v1/ticker/bookTicker"));
+  assert.deepEqual(candidates, []);
+});
+
 test("aligned candles reject missing critical rows and retain the local high", () => {
   const futures = futuresBars(0.0995);
   assert.equal(futuresFlow(futures, CLOSE).multiple, 6);
