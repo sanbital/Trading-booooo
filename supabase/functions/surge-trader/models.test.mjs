@@ -39,7 +39,7 @@ function futuresBars(move, pulledBack = false) {
 
 const spotMoves = { "KRW-DATA": 0.0909, "KRW-CFX": 1.1489, "KRW-ONLYSPOT": 0.08, "KRW-BTC": 0 };
 const futuresMoves = { DATAIPUSDT: 0.0995, DATAUSDT: 0, CFXUSDT: 0.0198, ONLYFUTUSDT: 0.08, BADUSDT: 0.12 };
-function mock({ inaccessible = null, bookTimestamp = NOW } = {}) {
+function mock({ inaccessible = null, bookTimestamp = NOW, futuresAskOffset = 0, futuresSpread = 0.0008 } = {}) {
   const calls = [];
   const ok = (data) => Response.json(data);
   async function fetcher(href) {
@@ -75,7 +75,9 @@ function mock({ inaccessible = null, bookTimestamp = NOW } = {}) {
         }));
       case "/fapi/v1/ticker/bookTicker": {
         const close = 100 * (1 + futuresMoves[symbol]);
-        return ok({ symbol, time: bookTimestamp, bidPrice: close - 0.04, askPrice: close + 0.04, bidQty: "20", askQty: "30" });
+        const ask = close * (1 + futuresAskOffset + futuresSpread / 2);
+        const bid = close * (1 + futuresAskOffset - futuresSpread / 2);
+        return ok({ symbol, time: bookTimestamp, bidPrice: bid, askPrice: ask, bidQty: "20", askQty: "30" });
       }
       default:
         assert.fail(`Unexpected market endpoint: ${pathname}`);
@@ -156,4 +158,20 @@ test("both venue scans refuse expired bars and stale local books", async () => {
     assert.ok(coverage.candleQualified > 0);
     assert.deepEqual(candidates, []);
   }
+});
+
+test("Binance transfers the 0.25 percent spread and 0.75 percent ask caps", async () => {
+  const scan = async (options) => scanSurges({
+    venue: "binance_futures", closeMs: CLOSE, nowMs: NOW, fetcher: mock(options).fetcher,
+  });
+  const [passed, wide, extended] = await Promise.all([
+    scan({ futuresSpread: 0.0022 }),
+    scan({ futuresSpread: 0.0026 }),
+    scan({ futuresAskOffset: 0.0072 }),
+  ]);
+  assert.equal(passed.candidates.length, 2);
+  assert.equal(wide.coverage.candleQualified, 2);
+  assert.deepEqual(wide.candidates, []);
+  assert.equal(extended.coverage.candleQualified, 2);
+  assert.deepEqual(extended.candidates, []);
 });
