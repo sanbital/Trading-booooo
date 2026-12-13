@@ -79,7 +79,7 @@ async function preflight() {
     const [health, portfolio, orders, market, candles, orderTest] = await Promise.allSettled([
       venue.gatewayHealth(exchange),
       venue.portfolio(exchange),
-      venue.hasFreshEmptyOrders(exchange),
+      venue.openOrderCounts(exchange),
       venue.market({ venue: exchange, symbol }),
       verifyPublicCandles(exchange),
       venue.testOrderContract(exchange),
@@ -95,11 +95,17 @@ async function preflight() {
     if (exchange === "binance_futures" && portfolio.status === "fulfilled" &&
         (portfolio.value.observation?.source !== "BINANCE_ACCOUNT_REST" ||
          !isFresh(Number(portfolio.value.observation?.received_at_ms)))) reasons.push("portfolio:STALE_OR_NOT_NATIVE");
-    const empty = orders.status === "fulfilled" && orders.value;
+    const orderCounts = orders.status === "fulfilled" ? orders.value : null;
+    const empty = orderCounts !== null && orderCounts.ordinary + orderCounts.conditional === 0;
     if (orders.status === "fulfilled" && !empty) reasons.push("orders:OPEN_ORDERS_PRESENT");
-    const flat = portfolio.status === "fulfilled" && portfolio.value.positions.length === 0;
+    const positions = portfolio.status === "fulfilled" ? portfolio.value.positions : null;
+    const flat = positions !== null && positions.length === 0;
     if (exchange === "binance_futures" && portfolio.status === "fulfilled" && !flat) reasons.push("portfolio:EXPOSURE_PRESENT");
-    return { ok: reasons.length === 0, reasons, empty, flat, gatewayWritesEnabled };
+    return { ok: reasons.length === 0, reasons, empty, flat, gatewayWritesEnabled, orderCounts,
+      upbitAvailableKrw: exchange === "upbit" && portfolio.status === "fulfilled" ? portfolio.value.available : null,
+      futuresPositions: exchange === "binance_futures" && positions !== null ?
+        positions.map(({ symbol, side }: { symbol: string; side: string }) => ({ symbol, side })) : null,
+    };
   }
   const [upbit, binance] = await Promise.all([checks("upbit", "KRW-BTC"), checks("binance_futures", "BTCUSDT")]);
   const report = {
@@ -119,6 +125,8 @@ async function preflight() {
       binance: binance.gatewayWritesEnabled,
     },
     blocked: { upbit: upbit.reasons, binance: binance.reasons },
+    account_checks: { upbit_available_krw: upbit.upbitAvailableKrw, upbit_orders: upbit.orderCounts,
+      binance_positions: binance.futuresPositions, binance_orders: binance.orderCounts },
   }, recorded ? 200 : ready ? 503 : 409);
 }
 

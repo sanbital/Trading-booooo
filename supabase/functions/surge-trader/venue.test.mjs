@@ -142,8 +142,8 @@ test("preflight checks the gateway build, and counts futures conditional orders"
       accepted_engine_versions: [GATEWAY_ENGINE], surge_order_gateway: { strategy: STRATEGY, enabled: false } });
   });
   assert.deepEqual(await venue.gatewayHealth("binance_futures"), { writesEnabled: false });
-  assert.equal(await venue.hasFreshEmptyOrders("binance_futures", () => 1_000_001), false);
-  await assert.rejects(venue.hasFreshEmptyOrders("binance_futures", () => 1_015_001),
+  assert.deepEqual(await venue.openOrderCounts("binance_futures", () => 1_000_001), { ordinary: 0, conditional: 1 });
+  await assert.rejects(venue.openOrderCounts("binance_futures", () => 1_015_001),
     { code: "SURGE_FUTURES_ORDERS_UNVERIFIED" });
 });
 

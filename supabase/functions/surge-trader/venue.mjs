@@ -140,17 +140,17 @@ export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}
     return { writesEnabled: value.surge_order_gateway.enabled === true };
   }
 
-  async function hasFreshEmptyOrders(venue, now = Date.now) {
+  async function openOrderCounts(venue, now = Date.now) {
     const futures = venue === "binance_futures";
     const result = await gateway(venue, futures ? "v18_open_orders" : "open_orders", futures ? { force_rest: true } : {});
     if (!futures) {
       if (!Array.isArray(result)) throw fail("SURGE_UPBIT_ORDERS_UNVERIFIED");
-      return result.length === 0;
+      return { ordinary: result.length, conditional: 0 };
     }
     const age = now() - Number(result?.observed_at_ms);
     if (result?.complete !== true || !Array.isArray(result.orders) || !Array.isArray(result.algos) ||
         !Number.isFinite(age) || age < -1000 || age > 15_000) throw fail("SURGE_FUTURES_ORDERS_UNVERIFIED");
-    return result.orders.length === 0 && result.algos.length === 0;
+    return { ordinary: result.orders.length, conditional: result.algos.length };
   }
 
   async function testOrderContract(venue) {
@@ -163,7 +163,7 @@ export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}
 
   return {
     gatewayHealth,
-    hasFreshEmptyOrders,
+    openOrderCounts,
     testOrderContract,
     async portfolio(venue) {
       const futures = venue === "binance_futures";
