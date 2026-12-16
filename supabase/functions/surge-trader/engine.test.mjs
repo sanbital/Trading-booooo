@@ -31,6 +31,9 @@ function rig(more = {}) {
     async market() {
       return { ask: 100, bid: 99.9, askSize: 100, quantityStep: 0.01, observedAtMs: now };
     },
+    async entryBuyShare() {
+      return 0.60;
+    },
     async order(request) {
       requests.push(request);
       return (more.order ?? (() => fill(request.quantity)))(request);
@@ -244,6 +247,38 @@ test("an entry cannot use a breakout level beyond its hard-stop price", async ()
   });
   assert.deepEqual(outcome.skipped, [{ asset: "PORTAL", reason: "ENTRY_BREAKOUT_BEYOND_HARD_STOP" }]);
   assert.deepEqual(h.requests.map(({ symbol }) => symbol), ["PIEVERSEUSDT"]);
+});
+
+test("a meaningful dip below the signal close requires current flow and rejects aggressive selling", async () => {
+  let buyShare = null;
+  const requestedWindows = [];
+  const h = rig({ venue: {
+    async market() {
+      return { ask: 4.554, bid: 4.55, askSize: 1000, quantityStep: 1, observedAtMs: now };
+    },
+    async entryBuyShare(window) {
+      requestedWindows.push(window);
+      return buyShare;
+    },
+  } });
+  const candidate = mkCandidate("PIEVERSE", {
+    venue: "binance_futures", referenceAsk: 4.554,
+    details: { flow: { high: 4.5818, close: 4.5693, breakoutLevel: 4.4728 } },
+  });
+  const env = { ...h.env, candidates: [candidate] };
+  assert.equal((await runLocked(env)).skipped[0].reason, "ENTRY_POST_SIGNAL_FLOW_UNVERIFIED");
+  buyShare = 0.1755;
+  const rejected = await runLocked(env);
+  assert.deepEqual(rejected.skipped[0], {
+    asset: "PIEVERSE", reason: "ENTRY_POST_SIGNAL_SELL_PRESSURE", buyShare: 0.1755,
+  });
+  assert.deepEqual(requestedWindows[0], {
+    venue: "binance_futures", symbol: "PIEVERSEUSDT", fromMs: candidate.closeMs, toMs: now - 1500,
+  });
+  assert.equal(h.requests.length, 0);
+  buyShare = 0.45;
+  await runLocked(env);
+  assert.equal(h.requests.length, 1);
 });
 
 test("only a completed full bar below the frozen breakout level can trigger an early exit", async () => {

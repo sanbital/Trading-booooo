@@ -29,6 +29,23 @@ function marketCode(venue, symbol) {
   return symbol;
 }
 
+function validTradeTime(timestamp) {
+  return Number.isSafeInteger(timestamp) && timestamp >= 0;
+}
+
+function nativeTradeQuote(rawPrice, rawQuantity) {
+  if (!["number", "string"].includes(typeof rawPrice) || !["number", "string"].includes(typeof rawQuantity)) return null;
+  const price = Number(rawPrice);
+  const quantity = Number(rawQuantity);
+  const quote = price * quantity;
+  return price > 0 && quantity > 0 && quote > 0 && Number.isFinite(quote) ? quote : null;
+}
+
+function validUpbitTradeId(id) {
+  return typeof id === "string" && /^[1-9][0-9]{0,18}$/.test(id) &&
+    (id.length < 19 || id <= "9223372036854775807");
+}
+
 function orderIdentifier(clientId) {
   // Use the shared bot-order prefix while separating this strategy's identifiers.
   if (typeof clientId !== "string" || !/^tb-surge-[A-Za-z0-9_-]{1,27}$/.test(clientId)) {
@@ -223,6 +240,96 @@ export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}
         minQuantity: info ? valueOrThrow(info.min_quantity, "INVALID_SURGE_MIN_QUANTITY") : 1e-8,
         minNotional: info ? valueOrThrow(info.min_notional, "INVALID_SURGE_MIN_NOTIONAL") : 5_000,
       };
+    },
+
+    async entryBuyShare({ venue, symbol, fromMs, toMs }) {
+      const market = marketCode(venue, symbol);
+      if (!Number.isSafeInteger(fromMs) || !Number.isSafeInteger(toMs) || fromMs < 0 ||
+          toMs <= fromMs || toMs - fromMs > 10_000) return null;
+
+      const spot = venue === "upbit";
+      const url = new URL(spot ? "https://api.upbit.com/v1/trades/ticks" : "https://fapi.binance.com/fapi/v1/aggTrades");
+      const signal = AbortSignal.timeout(2500);
+      async function readPage() {
+        const response = await fetcher(url, { redirect: "error", signal });
+        if (!response.ok) throw fail("ENTRY_TRADE_TAPE_UNAVAILABLE");
+        const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+        if (type !== "application/json") throw fail("ENTRY_TRADE_TAPE_INVALID");
+        try {
+          const body = await response.text();
+          // Keep Upbit's int64 cursor exact before JSON converts unquoted integers.
+          return JSON.parse(spot ? body.replace(/("sequential_id"\s*:\s*)([0-9]+)(?=\s*[,}])/g, '$1"$2"') : body);
+        } catch {
+          throw fail("ENTRY_TRADE_TAPE_INVALID");
+        }
+      }
+
+      let earlierTrade = false;
+      let laterTrade = false;
+      let turnover = 0;
+      let bought = 0;
+      function addTrade(timestamp, quote, buy) {
+        if (timestamp < fromMs) {
+          earlierTrade = true;
+        } else if (timestamp >= toMs) {
+          laterTrade = true;
+        } else {
+          turnover += quote;
+          if (buy) bought += quote;
+        }
+      }
+
+      if (spot) {
+        const limit = 500;
+        const seen = new Map();
+        let cursor;
+        let lastTimestamp = Infinity;
+        url.searchParams.set("market", market);
+        url.searchParams.set("count", String(limit));
+        for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+          if (cursor !== undefined) url.searchParams.set("cursor", cursor);
+          const page = await readPage();
+          if (!Array.isArray(page) || page.length === 0 || page.length > limit) return null;
+          for (const row of page) {
+            const { sequential_id: id, timestamp, trade_price: price, trade_volume: quantity, ask_bid: side } = row ?? {};
+            const quote = nativeTradeQuote(price, quantity);
+            if (row?.market !== market || !validUpbitTradeId(id) || !validTradeTime(timestamp) ||
+                timestamp > lastTimestamp || !["BID", "ASK"].includes(side) || quote === null) return null;
+            lastTimestamp = timestamp;
+            const previous = seen.get(id);
+            if (previous) {
+              if (previous.timestamp !== timestamp || previous.price !== price ||
+                  previous.quantity !== quantity || previous.side !== side) return null;
+              continue;
+            }
+            seen.set(id, { timestamp, price, quantity, side });
+            addTrade(timestamp, quote, side === "BID");
+          }
+          if (earlierTrade) break;
+          const next = page.at(-1).sequential_id;
+          if (!laterTrade || page.length < limit || cursor === next) return null;
+          cursor = next;
+        }
+      } else {
+        const limit = 1000;
+        url.searchParams.set("symbol", market);
+        url.searchParams.set("limit", String(limit));
+        const page = await readPage();
+        if (!Array.isArray(page) || page.length === 0 || page.length > limit) return null;
+        let lastId = -1;
+        for (const row of page) {
+          const { a: id, T: timestamp, p: price, q: quantity, m: buyerMaker } = row ?? {};
+          const quote = nativeTradeQuote(price, quantity);
+          if (!Number.isSafeInteger(id) || id <= lastId || !validTradeTime(timestamp) ||
+              typeof buyerMaker !== "boolean" || quote === null) return null;
+          lastId = id;
+          addTrade(timestamp, quote, !buyerMaker);
+        }
+      }
+
+      // Both sides of the fixed cutoff must be present to rule out a truncated or delayed tape.
+      return !signal.aborted && earlierTrade && laterTrade && turnover > 0 && Number.isFinite(turnover)
+        ? bought / turnover : null;
     },
 
     async closedFiveMinutePrice({ venue, symbol, closeMs }) {

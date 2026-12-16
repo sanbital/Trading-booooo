@@ -6,6 +6,8 @@ const SPOT = "upbit";
 const COOLDOWN = 45 * 60_000;
 const SIGNAL_LIFETIME = 85_000;
 const QUOTE_MAX_AGE = 15_000;
+const ENTRY_FLOW_WINDOW_MS = 10_000;
+const ENTRY_FLOW_LAG_MS = 1_500;
 const RECEIPT_LIMIT = 250;
 const TERMINAL = new Set(["FILLED", "CANCELED", "PARTIALLY_FILLED_CANCELED", "REJECTED", "EXPIRED"]);
 
@@ -370,6 +372,26 @@ export async function runLocked({
         result.skipped.push({ asset, reason: "ENTRY_EXECUTABLE_SIZE_BELOW_MINIMUM" });
         continue;
       }
+      let flowCheckedAt = 0;
+      if (nearOrBelow(quote.ask, flow.close * (1 - POLICY.maxEntrySpreadPct))) {
+        const toMs = clock() - ENTRY_FLOW_LAG_MS;
+        const fromMs = Math.max(candidate.closeMs, toMs - ENTRY_FLOW_WINDOW_MS);
+        let share;
+        try {
+          share = await venue.entryBuyShare({ venue: route, symbol, fromMs, toMs });
+        } catch {
+          share = null;
+        }
+        if (!Number.isFinite(share) || share < 0 || share > 1) {
+          result.skipped.push({ asset, reason: "ENTRY_POST_SIGNAL_FLOW_UNVERIFIED" });
+          continue;
+        }
+        if (share < 0.25) {
+          result.skipped.push({ asset, reason: "ENTRY_POST_SIGNAL_SELL_PRESSURE", buyShare: share });
+          continue;
+        }
+        flowCheckedAt = toMs;
+      }
       const position = {
         asset: candidate.asset, venue: route, symbol, signalCloseMs: candidate.closeMs, leverage: size.leverage,
         breakoutLevel: flow.breakoutLevel,
@@ -379,7 +401,8 @@ export async function runLocked({
       await dispatch(position, {
         venue: route, symbol, side: "BUY", quantity: size.quantity,
         referencePrice: quote.ask, reason: "INDEPENDENT_SURGE",
-      }, () => signalIsCurrent(candidate, clock()) && quoteIsCurrent(quote, clock()) && !hasOppositeExposure());
+      }, () => signalIsCurrent(candidate, clock()) && quoteIsCurrent(quote, clock()) &&
+        (!flowCheckedAt || clock() - flowCheckedAt <= ENTRY_FLOW_WINDOW_MS) && !hasOppositeExposure());
     }
   }
 

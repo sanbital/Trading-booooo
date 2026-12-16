@@ -4,7 +4,7 @@ import { POLICY } from "./risk.mjs";
 import { createVenue, GATEWAY_BUILD, STRATEGY } from "./venue.mjs";
 
 const FIVE_MINUTES = 300_000;
-const ENTRY_MODEL = "INDEPENDENT_SURGE_INTRADAY_V3";
+const ENTRY_MODEL = "INDEPENDENT_SURGE_STRUCTURE_V4";
 const env = (name: string) => Deno.env.get(name);
 
 function json(body: Record<string, unknown>, status = 200) {
@@ -192,7 +192,10 @@ Deno.serve(async (req) => {
     }
     const { candidates, coverage } = await scanSurges({ venue, closeMs });
     const summary = { ok: true, strategy: STRATEGY, entry_model: ENTRY_MODEL, venue, coverage, qualified: candidates.length };
-    console.info(JSON.stringify({ ...summary, candidate_symbols: candidates.map(({ symbol }) => symbol) }));
+    console.info(JSON.stringify({
+      ...summary, candidate_symbols: candidates.map(({ symbol }) => symbol),
+      structures: candidates.map(({ symbol, details }) => ({ symbol, ...details.structure })),
+    }));
     if (!candidates.length) return json(summary);
     const outcome = await withLease(candidates, Math.min(...candidates.map((candidate) => candidate.expiresAtMs)));
     const execution = await outcome.json();
@@ -202,7 +205,10 @@ Deno.serve(async (req) => {
       event: "entry_dispatch", strategy: STRATEGY, entry_model: ENTRY_MODEL, venue, closeMs,
       outcome: execution.outcome ?? "COMPLETED", status: outcome.status, pending: result?.pending ?? 0,
       entries: result?.entries.map(({ symbol, venue, status }) => ({ symbol, venue, status })) ?? [],
-      skipped: result?.skipped.map(({ asset, reason }) => ({ asset, symbol: symbols.get(asset), reason })) ?? [],
+      skipped: result?.skipped.map((skip) => ({
+        asset: skip.asset, symbol: symbols.get(skip.asset), reason: skip.reason,
+        ...("buyShare" in skip ? { buyShare: skip.buyShare } : {}),
+      })) ?? [],
       errors: result?.errors.map(({ asset, stage, code }) => ({
         asset, symbol: symbols.get(asset), stage,
         code: /^[a-z_]{1,48}$|^[A-Z][A-Z_0-9]{0,47}$|^-[0-9]{1,5}$/.test(String(code)) ? code : "ENGINE_ERROR",

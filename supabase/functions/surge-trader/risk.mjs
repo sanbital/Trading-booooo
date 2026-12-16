@@ -6,6 +6,7 @@ export const POLICY = Object.freeze({
   tp1Fraction: 0.50,
   tp2Pct: 0.10,
   hardStopPct: 0.10,
+  maxEntrySpreadPct: 0.0025,
   maxHoldMs: Object.freeze({ binance_futures: 30 * 60_000, upbit: 30 * 60_000 }),
 });
 
@@ -42,7 +43,7 @@ function comparePrice(value, threshold) {
 export function entryBookRejection(venue, { bid, ask }, { high, close, breakoutLevel }) {
   const midpoint = (bid + ask) / 2;
   const highFloor = venue === "upbit" ? 0.99 : 0.985;
-  if ((ask - bid) / midpoint > 0.0025) return "ENTRY_SPREAD_TOO_WIDE";
+  if ((ask - bid) / midpoint > POLICY.maxEntrySpreadPct) return "ENTRY_SPREAD_TOO_WIDE";
   if (comparePrice(midpoint, high * highFloor) < 0) return "ENTRY_PULLED_BACK_FROM_HIGH";
   if (comparePrice(ask, close * 1.0075) > 0) return "ENTRY_EXTENDED_FROM_CLOSE";
   if (positive(breakoutLevel) && comparePrice(bid, breakoutLevel) < 0) return "ENTRY_BREAKOUT_NOT_HELD";

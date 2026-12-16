@@ -49,6 +49,90 @@ test("breakout exits use only the exact closed five-minute bar on each venue", a
   assert.equal(await venue.closedFiveMinutePrice(futures), null);
 });
 
+const tapeEndMs = Date.parse("2026-12-15T08:00:10Z");
+const tapeStartMs = tapeEndMs - 10_000;
+
+function upbitTrade(id, timestamp, quantity = 1, side = "BID") {
+  return {
+    market: "KRW-TAIKO", sequential_id: String(1797321610000000000n + BigInt(id)),
+    timestamp, trade_price: 2, trade_volume: quantity, ask_bid: side,
+  };
+}
+
+function upbitTradeResponse(rows) {
+  const body = JSON.stringify(rows).replace(/("sequential_id":)"([0-9]+)"/g, "$1$2");
+  return new Response(body, { headers: { "content-type": "application/json; charset=utf-8" } });
+}
+
+test("entry confirms Binance quote-weighted aggressive buys only inside the fixed interval", async () => {
+  const rows = [
+    { a: 11, T: tapeStartMs - 1, p: "8", q: "900", m: false },
+    { a: 12, T: tapeStartMs, p: "2", q: "3", m: false },
+    { a: 13, T: tapeEndMs - 1, p: "6", q: "3", m: true },
+    { a: 14, T: tapeEndMs, p: "8", q: "900", m: false },
+  ];
+  const params = { venue: "binance_futures", symbol: "HEMIUSDT", fromMs: tapeStartMs, toMs: tapeEndMs };
+  const venue = createVenue(env, (url, request) => {
+    assert.equal(String(url), "https://fapi.binance.com/fapi/v1/aggTrades?symbol=HEMIUSDT&limit=1000");
+    assert.equal(request.redirect, "error");
+    assert.ok(request.signal instanceof AbortSignal);
+    return Response.json(rows);
+  });
+  assert.equal(await venue.entryBuyShare(params), 0.25);
+  const newerSpill = rows.pop();
+  assert.equal(await venue.entryBuyShare(params), null);
+  rows.push(newerSpill);
+  rows.shift();
+  assert.equal(await venue.entryBuyShare(params), null);
+});
+
+test("entry sums Upbit quote flow across pages using the exact native int64 cursor", async () => {
+  const pageStart = Array.from({ length: 499 }, (_, index) => upbitTrade(520 - index, tapeEndMs + 499 - index));
+  const remainingBuy = upbitTrade(11, tapeEndMs - 1, 3);
+  const first = [...pageStart, remainingBuy];
+  const second = [remainingBuy, upbitTrade(10, tapeStartMs, 1, "ASK"), upbitTrade(9, tapeStartMs - 1, 5)];
+  const params = { venue: "upbit", symbol: "KRW-TAIKO", fromMs: tapeStartMs, toMs: tapeEndMs };
+  const read = [];
+  const venue = createVenue(env, (url, request) => {
+    assert.equal(url.origin + url.pathname, "https://api.upbit.com/v1/trades/ticks");
+    assert.equal(url.searchParams.get("market"), "KRW-TAIKO");
+    assert.equal(url.searchParams.get("count"), "500");
+    assert.equal(request.redirect, "error");
+    read.push({ cursor: url.searchParams.get("cursor"), signal: request.signal });
+    return upbitTradeResponse(read.length === 1 ? first : second);
+  });
+  assert.equal(await venue.entryBuyShare(params), 0.75);
+  assert.deepEqual(read.map(({ cursor }) => cursor), [null, "1797321610000000011"]);
+  assert.equal(read[0].signal, read[1].signal);
+});
+
+test("entry rejects an empty interval and an Upbit tape that cannot prove both bounds", async () => {
+  const params = { venue: "upbit", symbol: "KRW-TAIKO", fromMs: tapeStartMs, toMs: tapeEndMs };
+  const earlier = upbitTrade(1, tapeStartMs - 1);
+  const later = upbitTrade(100, tapeEndMs);
+  const inside = upbitTrade(3, tapeStartMs);
+  for (const rows of [[later, earlier], [inside, earlier], [later, inside], []]) {
+    const venue = createVenue(env, () => upbitTradeResponse(rows));
+    assert.equal(await venue.entryBuyShare(params), null);
+  }
+  let pages = 0;
+  const bounded = createVenue(env, () => {
+    pages++;
+    const rows = Array.from({ length: 500 }, (_, index) => upbitTrade(2000 - pages * 500 - index, tapeEndMs));
+    return upbitTradeResponse(rows);
+  });
+  assert.equal(await bounded.entryBuyShare(params), null);
+  assert.equal(pages, 3);
+});
+
+test("entry refuses invalid window inputs and HTML trade responses", async () => {
+  const params = { venue: "binance_futures", symbol: "HEMIUSDT", fromMs: tapeStartMs, toMs: tapeEndMs };
+  const offline = createVenue(env, () => assert.fail("invalid input must not reach the exchange"));
+  assert.equal(await offline.entryBuyShare({ ...params, fromMs: tapeStartMs - 1 }), null);
+  const html = createVenue(env, () => new Response("<html>Proxy error</html>", { headers: { "content-type": "text/html" } }));
+  await assert.rejects(html.entryBuyShare(params), { code: "ENTRY_TRADE_TAPE_INVALID" });
+});
+
 test("signed read uses the futures host and validates native lot and timestamp", async () => {
   const market = "DATAIPUSDT";
   const timestamp = 1797133200050;

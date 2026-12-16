@@ -1,4 +1,5 @@
 import { entryBookRejection } from "./risk.mjs";
+import { classifyPriceStructure } from "./structure.mjs";
 
 const BINANCE = "https://fapi.binance.com";
 const UPBIT = "https://api.upbit.com";
@@ -7,6 +8,7 @@ export const FIVE_MINUTES_MS = 5 * MINUTE_MS;
 export const SIGNAL_EXPIRY_MS = 80_000;
 const UPBIT_HISTORY = 13;
 const FUTURES_HISTORY = 66;
+const STRUCTURE_HISTORY = 12 * 12 + 1;
 const MAX_BOOKS = 6;
 const BOOK_AGE_MS = 15_000;
 const PRESSURE_WINDOW_MS = 3 * MINUTE_MS;
@@ -210,6 +212,31 @@ function parseUpbitTradePage(body) {
   return JSON.parse(lossless);
 }
 
+function structureHistory(raw, venue, symbol, signalOpenMs) {
+  if (!Array.isArray(raw)) return null;
+  const from = signalOpenMs - STRUCTURE_HISTORY * FIVE_MINUTES_MS;
+  const bars = new Map();
+  for (const row of raw) {
+    const spot = venue === "upbit";
+    const timestamp = row?.candle_date_time_utc;
+    if (spot && (row?.market !== symbol || row.unit !== 5 || typeof timestamp !== "string")) return null;
+    const openMs = spot
+      ? Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(timestamp) ? timestamp : timestamp + "Z")
+      : row?.[0];
+    if (!Number.isSafeInteger(openMs) || openMs % FIVE_MINUTES_MS ||
+      (!spot && row?.[6] !== openMs + FIVE_MINUTES_MS - 1)) return null;
+    if (openMs >= signalOpenMs) continue;
+    const high = positive(spot ? row.high_price : row[2]);
+    const low = positive(spot ? row.low_price : row[3]);
+    const close = positive(spot ? row.trade_price : row[4]);
+    if (!(low <= close && close <= high) || bars.has(openMs)) return null;
+    bars.set(openMs, { openMs, high, low, close });
+  }
+  if (!bars.has(signalOpenMs - FIVE_MINUTES_MS) || ![...bars.keys()].some((openMs) => openMs <= from)) return null;
+  const history = [...bars.values()].filter(({ openMs }) => openMs >= from).sort((a, b) => a.openMs - b.openMs);
+  return history.length >= 12 && (venue === "upbit" || history.length === STRUCTURE_HISTORY) ? history : null;
+}
+
 async function upbitBuyPressure(market, cutoff, dayOffset, readPage) {
   const left = cutoff - PRESSURE_WINDOW_MS;
   const seen = new Map();
@@ -337,7 +364,7 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   const coverage = { venue, closeMs, eligible: roster.length, known: 0,
     candleQualified: 0, buyPressureChecked: 0, buyPressureQualified: 0,
     buyPressureRejected: { belowMajority: 0, missingEvidence: 0 },
-    breakoutRejected: 0, bookChecked: 0, qualified: 0, linked: 0, expired: false };
+    breakoutRejected: 0, structureChecked: 0, structureSkips: [], bookChecked: 0, qualified: 0, linked: 0, expired: false };
 
   const sampleUpbit = (market, requirePreviousTrade) => read(
     UPBIT, "/v1/candles/minutes/5",
@@ -413,7 +440,44 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   } else {
     pressureQualified = winnerRows.flatMap((row) => screenPressure(row, row.flow));
   }
-  const shortlisted = pressureQualified.slice(0, MAX_BOOKS);
+  const potential = pressureQualified.slice(0, MAX_BOOKS);
+  const signalOpenMs = closeMs - FIVE_MINUTES_MS;
+  const structures = await pool(potential, MAX_BOOKS, async (row) => {
+    const raw = isSpot
+      ? await read(UPBIT, "/v1/candles/minutes/5", {
+        market: row.symbol, count: String(STRUCTURE_HISTORY + 4), to: new Date(signalOpenMs).toISOString(),
+      }, candlesSlot)
+      : await read(BINANCE, "/fapi/v1/klines", {
+        symbol: row.symbol, interval: "5m", limit: String(STRUCTURE_HISTORY), endTime: String(signalOpenMs - 1),
+      });
+    const history = structureHistory(raw, venue, row.symbol, signalOpenMs);
+    if (!history) return null;
+    const contextBars = history.filter(({ openMs }) => openMs >= signalOpenMs - (STRUCTURE_HISTORY - 1) * FIVE_MINUTES_MS);
+    const context = classifyPriceStructure(contextBars, row.flow.close);
+    const recent = history.filter(({ openMs }) => openMs >= signalOpenMs - 49 * FIVE_MINUTES_MS);
+    const priorSurge = recent.findLast((bar, index) => index > 0 && bar.close / recent[index - 1].close >= 1.025);
+    const peak = contextBars.reduce((highest, bar) => bar.high >= highest.high ? bar : highest);
+    const lowSincePeak = contextBars.reduce((low, bar) => bar.openMs > peak.openMs ? Math.min(low, bar.low) : low, peak.high);
+    return { ...context, priorSurgeAtMs: priorSurge ? priorSurge.openMs + FIVE_MINUTES_MS : null,
+      high12h: peak.high, lowSincePeak };
+  });
+  const shortlisted = potential.flatMap((row, index) => {
+    const structure = structures[index];
+    if (!structure) {
+      coverage.structureSkips.push({ symbol: row.symbol, reason: "STRUCTURE_UNVERIFIED" });
+      return [];
+    }
+    coverage.structureChecked++;
+    if (structure.pattern === "LOWER_HIGH_BOUNCE" || structure.pattern === "CONFIRMED_HEAD_AND_SHOULDERS") {
+      coverage.structureSkips.push({ symbol: row.symbol, reason: structure.pattern });
+      return [];
+    }
+    if (structure.priorSurgeAtMs !== null) {
+      coverage.structureSkips.push({ symbol: row.symbol, reason: "PRIOR_FOUR_HOUR_SURGE", atMs: structure.priorSurgeAtMs });
+      return [];
+    }
+    return [{ ...row, structure }];
+  });
   coverage.expired = now() - closeMs >= SIGNAL_EXPIRY_MS;
   if (!shortlisted.length || coverage.expired) return { candidates: [], coverage };
 
@@ -448,7 +512,7 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
       futuresSymbol: row.futuresSymbol ?? alternative?.futuresSymbol,
       closeMs, qualifiedAtMs: observed, expiresAtMs: closeMs + SIGNAL_EXPIRY_MS,
       referenceAsk: row.book.ask, referenceBid: row.book.bid, score: MAX_BOOKS - rank,
-      details: { flow: row.flow, book: row.book, buyShare3m: row.buyShare3m,
+      details: { flow: row.flow, book: row.book, structure: row.structure, buyShare3m: row.buyShare3m,
         buyShare1m: row.buyShare1m, upbitBuyShare1m: isSpot ? row.buyShare1m : null },
     };
   });

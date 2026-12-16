@@ -37,6 +37,17 @@ function futuresBars(move, pulledBack = false, shares = [0.6, 0.6, 0.6]) {
   });
 }
 
+function historyBars(venue, market, closeMs = CLOSE, pulse = false) {
+  return Array.from({ length: 145 }, (_, index) => {
+    const openMs = closeMs - (146 - index) * 5 * MINUTE;
+    const price = pulse && index === 121 ? 103 : 100;
+    return venue === "upbit"
+      ? { market, unit: 5, candle_date_time_utc: new Date(openMs).toISOString().slice(0, 19),
+        high_price: price + 0.1, low_price: price - 0.1, trade_price: price }
+      : [openMs, price, price + 0.1, price - 0.1, price, 1, openMs + 5 * MINUTE - 1];
+  });
+}
+
 const spotMoves = { "KRW-DATA": 0.0909, "KRW-CFX": 1.1489, "KRW-ONLYSPOT": 0.08, "KRW-BTC": 0 };
 const futuresMoves = { DATAIPUSDT: 0.0995, DATAUSDT: 0, CFXUSDT: 0.0198, ONLYFUTUSDT: 0.08, BADUSDT: 0.12 };
 function spotTrade(market, id, timestamp, side, volume = 1) {
@@ -54,7 +65,7 @@ function defaultTape(market) {
 
 function mock({
   inaccessible = null, bookTimestamp = NOW, futuresAskOffset = 0, futuresSpread = 0.0008,
-  futuresPressure = {}, upbitTape = defaultTape,
+  futuresPressure = {}, upbitTape = defaultTape, earlierSurges = [],
 } = {}) {
   const calls = [];
   const ok = (data) => Response.json(data);
@@ -74,8 +85,10 @@ function mock({
       case "/fapi/v1/exchangeInfo":
         return ok({ symbols: Object.keys(futuresMoves).map((code) => futureMarket(code.slice(0, -4))) });
       case "/fapi/v1/klines":
+        if (searchParams.get("interval") === "5m") return ok(historyBars("binance_futures", symbol, CLOSE, earlierSurges.includes(symbol)));
         return ok(futuresBars(futuresMoves[symbol], symbol === "BADUSDT", futuresPressure[symbol]));
       case "/v1/candles/minutes/5":
+        if (searchParams.get("count") === "149") return ok(historyBars("upbit", market));
         return ok(upbitBars(market, spotMoves[market]));
       case "/v1/trades/ticks": {
         const trades = upbitTape(market, searchParams.get("cursor"), searchParams);
@@ -188,7 +201,18 @@ test("Binance works while Upbit is down, with no local weak or retracing signals
   assert.equal(candidates.find((row) => row.symbol === "DATAIPUSDT").asset, "DATA");
   assert.ok(calls.filter((call) => call.host === "api.upbit.com").every((call) => call.pathname === "/v1/market/all"));
   assert.ok(calls.filter((call) => call.pathname === "/fapi/v1/klines")
-    .every((call) => call.params.get("endTime") === String(CLOSE - 1) && call.params.get("interval") === "1m"));
+    .every((call) => call.params.get("endTime") === String(
+      CLOSE - (call.params.get("interval") === "1m" ? 1 : 5 * MINUTE + 1),
+    )));
+});
+
+test("a confirmed surge already in the past four hours stays out of the order-book shortlist", async () => {
+  const { fetcher, calls } = mock({ earlierSurges: ["DATAIPUSDT"] });
+  const { candidates, coverage } = await scanSurges({ venue: "binance_futures", closeMs: CLOSE, nowMs: NOW, fetcher });
+  assert.deepEqual(candidates.map(({ symbol }) => symbol), ["ONLYFUTUSDT"]);
+  assert.deepEqual(coverage.structureSkips, [{ symbol: "DATAIPUSDT", reason: "PRIOR_FOUR_HOUR_SURGE",
+    atMs: CLOSE - 24 * 5 * MINUTE }]);
+  assert.ok(!calls.some(({ pathname, symbol }) => pathname === "/fapi/v1/ticker/bookTicker" && symbol === "DATAIPUSDT"));
 });
 
 test("Binance screens native taker buy quote on exactly the latest three complete minutes", async () => {
