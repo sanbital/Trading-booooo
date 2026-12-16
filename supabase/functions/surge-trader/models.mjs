@@ -81,6 +81,7 @@ export function futuresFlow(raw, closeMs) {
   let previous = 0;
   let ending = 0;
   let high = 0;
+  let breakoutLevel = 0;
   let turnover3m = 0;
   let buyerQuote3m = 0;
   let buyShare1m = null;
@@ -88,17 +89,18 @@ export function futuresFlow(raw, closeMs) {
     const open = start + index * MINUTE_MS;
     if (!Array.isArray(row) || row[0] !== open || row[6] !== open + MINUTE_MS - 1) return null;
     const close = positive(row[4]);
+    const candleHigh = positive(row[2]);
     const amount = finite(row[7]);
     const bought = finite(row[10]);
-    if (!(close > 0 && amount >= 0 && bought >= 0 &&
+    if (!(close > 0 && candleHigh >= close && amount >= 0 && bought >= 0 &&
           bought <= amount + Math.max(1e-7, amount * 1e-10))) return null;
     if (index >= FUTURES_HISTORY - 5) {
-      const candleHigh = positive(row[2]);
-      if (!(candleHigh >= close)) return null;
       quote += amount;
       high = Math.max(high, candleHigh);
+    } else if (index > 0) {
+      baseline += amount;
+      breakoutLevel = Math.max(breakoutLevel, candleHigh);
     }
-    else if (index > 0) baseline += amount;
     if (index >= FUTURES_HISTORY - 3) {
       turnover3m += amount;
       buyerQuote3m += Math.min(bought, amount);
@@ -111,7 +113,7 @@ export function futuresFlow(raw, closeMs) {
   }
   if (!(quote > 0 && baseline > 0 && Number.isFinite(quote + baseline))) return null;
   return { return5: ending / previous - 1, quote, multiple: 12 * quote / baseline,
-    close: ending, high, retreat: 1 - ending / high,
+    close: ending, high, breakoutLevel, retreat: 1 - ending / high,
     buyShare3m: turnover3m > 0 ? buyerQuote3m / turnover3m : null, buyShare1m };
 }
 
@@ -145,8 +147,12 @@ export function upbitFlow(raw, market, closeMs, requirePreviousTrade = true) {
   }
   if (!last || !prior) return null;
   let baseline = 0;
+  let breakoutLevel = 0;
   for (let clock = start; clock < closeMs - FIVE_MINUTES_MS; clock += FIVE_MINUTES_MS) {
-    baseline += bars.get(clock)?.quote ?? 0;
+    const bar = bars.get(clock);
+    if (!bar) continue;
+    baseline += bar.quote;
+    breakoutLevel = Math.max(breakoutLevel, bar.high);
   }
   if (!(baseline > 0 && Number.isFinite(last.quote + baseline))) return null;
   return {
@@ -156,6 +162,7 @@ export function upbitFlow(raw, market, closeMs, requirePreviousTrade = true) {
     retreat: 1 - last.close / last.high,
     close: last.close,
     high: last.high,
+    breakoutLevel,
   };
 }
 
@@ -330,7 +337,7 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
   const coverage = { venue, closeMs, eligible: roster.length, known: 0,
     candleQualified: 0, buyPressureChecked: 0, buyPressureQualified: 0,
     buyPressureRejected: { belowMajority: 0, missingEvidence: 0 },
-    bookChecked: 0, qualified: 0, linked: 0, expired: false };
+    breakoutRejected: 0, bookChecked: 0, qualified: 0, linked: 0, expired: false };
 
   const sampleUpbit = (market, requirePreviousTrade) => read(
     UPBIT, "/v1/candles/minutes/5",
@@ -380,6 +387,10 @@ export async function scanSurges({ venue, closeMs, nowMs = Date.now(), fetcher =
       return [];
     }
     coverage.buyPressureQualified++;
+    if (row.flow.close <= row.flow.breakoutLevel) {
+      coverage.breakoutRejected++;
+      return [];
+    }
     return [{ ...row, buyShare3m: pressure.buyShare3m, buyShare1m: pressure.buyShare1m }];
   }
 

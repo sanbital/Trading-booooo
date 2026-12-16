@@ -4,7 +4,7 @@ import { POLICY } from "./risk.mjs";
 import { createVenue, GATEWAY_BUILD, STRATEGY } from "./venue.mjs";
 
 const FIVE_MINUTES = 300_000;
-const ENTRY_MODEL = "INDEPENDENT_SURGE_V1";
+const ENTRY_MODEL = "INDEPENDENT_SURGE_BREAKOUT_V2";
 const env = (name: string) => Deno.env.get(name);
 
 function json(body: Record<string, unknown>, status = 200) {

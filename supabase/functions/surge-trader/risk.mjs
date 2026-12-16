@@ -38,12 +38,13 @@ function comparePrice(value, threshold) {
   return Math.sign(value - threshold);
 }
 
-export function entryBookRejection(venue, { bid, ask }, { high, close }) {
+export function entryBookRejection(venue, { bid, ask }, { high, close, breakoutLevel }) {
   const midpoint = (bid + ask) / 2;
   const highFloor = venue === "upbit" ? 0.99 : 0.985;
   if ((ask - bid) / midpoint > 0.0025) return "ENTRY_SPREAD_TOO_WIDE";
   if (comparePrice(midpoint, high * highFloor) < 0) return "ENTRY_PULLED_BACK_FROM_HIGH";
   if (comparePrice(ask, close * 1.0075) > 0) return "ENTRY_EXTENDED_FROM_CLOSE";
+  if (positive(breakoutLevel) && comparePrice(bid, breakoutLevel) < 0) return "ENTRY_BREAKOUT_NOT_HELD";
   return null;
 }
 
@@ -65,6 +66,7 @@ export function sizeEntry({
 
 export function decideExit({
   entryPrice, highBid, initialQty, remainingQty, tp1FilledQty = 0, bid, quantityStep,
+  breakoutLevel, confirmedClose,
 }) {
   const hold = { highBid, reason: null, quantity: 0 };
   if (![entryPrice, initialQty, bid, quantityStep].every(positive) ||
@@ -89,6 +91,10 @@ export function decideExit({
     const remainingTarget = Math.min(remainingQty, target - tp1FilledQty);
     const quantity = floorToStep(remainingTarget, quantityStep);
     if (quantity > 0) return { highBid: hold.highBid, reason: "TP1", quantity };
+  }
+  if (positive(breakoutLevel) && positive(confirmedClose) &&
+    comparePrice(confirmedClose, breakoutLevel) < 0 && comparePrice(bid, breakoutLevel) < 0) {
+    return { highBid: hold.highBid, reason: "BREAKOUT_INVALIDATED", quantity: whole };
   }
   return hold;
 }

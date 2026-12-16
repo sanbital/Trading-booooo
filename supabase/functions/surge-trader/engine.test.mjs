@@ -8,7 +8,7 @@ const mkCandidate = (asset, more = {}) => {
   return {
     asset, venue, symbol: venue === "upbit" ? "KRW-" + asset : asset + "USDT",
     closeMs: now - 5000, expiresAtMs: now + 80_000, referenceAsk: 100, score: 3,
-    details: { flow: { high: 100.5, close: 100 } }, ...more,
+    details: { flow: { high: 100.5, close: 100, breakoutLevel: 99.5 } }, ...more,
   };
 };
 const fill = (filledQty, averagePrice = 100, status = "FILLED") => ({
@@ -112,7 +112,7 @@ test("a fresh cheaper ask cannot bypass the spread or retreat limits before orde
     ...h.env,
     candidates: [
       mkCandidate("ARK", { venue: "binance_futures", referenceAsk: 0.1355,
-        details: { flow: { high: 0.1375, close: 0.1357 } } }),
+        details: { flow: { high: 0.1375, close: 0.1357, breakoutLevel: 0.1349 } } }),
       mkCandidate("AAA"),
     ],
   });
@@ -121,6 +121,47 @@ test("a fresh cheaper ask cannot bypass the spread or retreat limits before orde
   });
   assert.equal(h.requests.length, 0);
   assert.equal(h.snapshots.length, 0);
+});
+
+test("the entry book must still hold the breakout level", async () => {
+  const h = rig({ venue: {
+    async market() {
+      return { ask: 99.79, bid: 99.70, quantityStep: 0.01, observedAtMs: now };
+    },
+  } });
+  const candidate = mkCandidate("AAA", { details: { flow: { high: 100.5, close: 100, breakoutLevel: 99.8 } } });
+  const outcome = await runLocked({ ...h.env, candidates: [candidate] });
+  assert.equal(outcome.skipped[0].reason, "ENTRY_BREAKOUT_NOT_HELD");
+  assert.equal(h.requests.length, 0);
+});
+
+test("only a completed full bar below the frozen breakout level can trigger an early exit", async () => {
+  let clock = 303000;
+  let price = 98;
+  const checks = [];
+  const h = rig({ venue: {
+    async market() {
+      return { ask: 98.1, bid: 98, quantityStep: 0.01, observedAtMs: clock };
+    },
+    async closedFiveMinutePrice(request) {
+      checks.push(request);
+      return price;
+    },
+  } });
+  h.state.positions.push(holding({ openedAtMs: 1000, breakoutLevel: 99 }));
+  const env = { ...h.env, candidates: null, clock: () => clock };
+  await runLocked(env);
+  assert.equal(checks.length, 0);
+  clock = 603000;
+  price = 99.01;
+  await runLocked(env);
+  assert.equal(checks[0].closeMs, 600000);
+  assert.equal(h.requests.length, 0);
+  price = 98.95;
+  await runLocked(env);
+  assert.equal(h.requests[0].reason, "BREAKOUT_INVALIDATED");
+  assert.equal(h.requests[0].quantity, 10);
+  assert.equal(h.state.positions.length, 0);
 });
 
 test("never resubmits timed-out or not-found orders and later applies one terminal cumulative fill", async () => {

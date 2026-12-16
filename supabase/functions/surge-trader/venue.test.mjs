@@ -25,6 +25,30 @@ function signedGateway({ upbit = false, handle }) {
   };
 }
 
+test("breakout exits use only the exact closed five-minute bar on each venue", async () => {
+  const closeMs = Date.parse("2026-12-15T08:00:00Z");
+  const startMs = closeMs - 300000;
+  let upbitStart = new Date(startMs).toISOString().slice(0, 19);
+  let futuresEnd = closeMs - 1;
+  const venue = createVenue(env, async (url) => {
+    if (url.hostname === "api.upbit.com") {
+      assert.equal(url.searchParams.get("to"), new Date(closeMs).toISOString());
+      return Response.json([{ market: "KRW-RITUAL", unit: 5, candle_date_time_utc: upbitStart, trade_price: 55.1 }]);
+    }
+    assert.equal(url.hostname, "fapi.binance.com");
+    assert.equal(url.searchParams.get("endTime"), String(closeMs - 1));
+    return Response.json([[startMs, "4.95", "4.96", "4.93", "4.939", "", futuresEnd]]);
+  });
+  const spot = { venue: "upbit", symbol: "KRW-RITUAL", closeMs };
+  const futures = { venue: "binance_futures", symbol: "ETCUSDT", closeMs };
+  assert.equal(await venue.closedFiveMinutePrice(spot), 55.1);
+  assert.equal(await venue.closedFiveMinutePrice(futures), 4.939);
+  upbitStart = new Date(startMs - 300000).toISOString().slice(0, 19);
+  futuresEnd += 300000;
+  assert.equal(await venue.closedFiveMinutePrice(spot), null);
+  assert.equal(await venue.closedFiveMinutePrice(futures), null);
+});
+
 test("signed read uses the futures host and validates native lot and timestamp", async () => {
   const market = "DATAIPUSDT";
   const timestamp = 1797133200050;

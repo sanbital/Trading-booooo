@@ -1,3 +1,5 @@
+import { FIVE_MINUTES_MS } from "./models.mjs";
+
 const encoder = new TextEncoder();
 export const STRATEGY = "JOINT_SURGE_V1";
 export const GATEWAY_BUILD = "2026-12-13-joint-surge-v1";
@@ -218,6 +220,29 @@ export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}
         minQuantity: info ? valueOrThrow(info.min_quantity, "INVALID_SURGE_MIN_QUANTITY") : 1e-8,
         minNotional: info ? valueOrThrow(info.min_notional, "INVALID_SURGE_MIN_NOTIONAL") : 5_000,
       };
+    },
+
+    async closedFiveMinutePrice({ venue, symbol, closeMs }) {
+      const market = marketCode(venue, symbol);
+      const spot = venue === "upbit";
+      const url = new URL(spot ? "https://api.upbit.com/v1/candles/minutes/5" : "https://fapi.binance.com/fapi/v1/klines");
+      url.search = new URLSearchParams(spot
+        ? { market, count: "1", to: new Date(closeMs).toISOString() }
+        : { symbol: market, interval: "5m", limit: "1", endTime: String(closeMs - 1) });
+      const response = await fetcher(url, { signal: AbortSignal.timeout(2500) });
+      if (!response.ok) throw fail("EXIT_CANDLE_UNAVAILABLE");
+      const rows = await response.json();
+      const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+      const start = closeMs - FIVE_MINUTES_MS;
+      if (spot) {
+        const timestamp = row?.candle_date_time_utc;
+        if (row?.market !== market || row?.unit !== 5 || typeof timestamp !== "string") return null;
+        const opened = Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(timestamp) ? timestamp : timestamp + "Z");
+        if (opened !== start) return null;
+        return valueOrThrow(row.trade_price, "INVALID_EXIT_CANDLE_CLOSE");
+      }
+      if (!Array.isArray(row) || row[0] !== start || row[6] !== closeMs - 1) return null;
+      return valueOrThrow(row[4], "INVALID_EXIT_CANDLE_CLOSE");
     },
 
     async order({ venue, symbol, side, quantity, clientId, referencePrice, confirmCurrent }) {

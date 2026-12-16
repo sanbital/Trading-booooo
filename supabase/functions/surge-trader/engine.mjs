@@ -1,4 +1,5 @@
 import { decideExit, entryBookRejection, POLICY, sizeEntry } from "./risk.mjs";
+import { FIVE_MINUTES_MS } from "./models.mjs";
 
 const FUTURES = "binance_futures";
 const SPOT = "upbit";
@@ -29,6 +30,7 @@ function candidateIsValid(candidate) {
   if (!candidate || !/^[\p{L}\p{N}_]{1,32}$/u.test(candidate.asset ?? "") ||
     !Number.isFinite(candidate.score) || !positive(candidate.referenceAsk) ||
       !positive(candidate.details?.flow?.high) || !positive(candidate.details?.flow?.close) ||
+      !positive(candidate.details?.flow?.breakoutLevel) || candidate.details.flow.close <= candidate.details.flow.breakoutLevel ||
     (candidate.upbitMarket != null && !UPBIT_MARKET.test(candidate.upbitMarket)) ||
     (candidate.futuresSymbol != null && !FUTURES_SYMBOL.test(candidate.futuresSymbol))) return false;
   if (candidate.venue === SPOT) {
@@ -201,7 +203,18 @@ export async function runLocked({
         result.skipped.push({ asset: position.asset, reason: "STALE_EXIT_QUOTE" });
         continue;
       }
-      const decision = decideExit({ ...position, bid: quote.bid, quantityStep: quote.quantityStep });
+      const exitInput = { ...position, bid: quote.bid, quantityStep: quote.quantityStep };
+      let decision = decideExit(exitInput);
+      const closeMs = Math.floor((clock() - 2800) / FIVE_MINUTES_MS) * FIVE_MINUTES_MS;
+      if (!decision.reason && positive(position.breakoutLevel) && quote.bid < position.breakoutLevel &&
+        Number.isSafeInteger(position.openedAtMs) && closeMs - FIVE_MINUTES_MS >= position.openedAtMs) {
+        try {
+          const confirmedClose = await venue.closedFiveMinutePrice({ venue: position.venue, symbol: position.symbol, closeMs });
+          decision = decideExit({ ...exitInput, confirmedClose });
+        } catch (error) {
+          result.errors.push({ asset: position.asset, stage: "EXIT_BREAKOUT", code: error.code ?? "EXIT_CANDLE_UNAVAILABLE" });
+        }
+      }
       if (decision.highBid !== position.highBid) {
         position.highBid = decision.highBid;
         await persist(state);
@@ -295,6 +308,7 @@ export async function runLocked({
       }
       const position = {
         asset: candidate.asset, venue: route, symbol, signalCloseMs: candidate.closeMs, leverage: size.leverage,
+        breakoutLevel: flow.breakoutLevel,
         entryPrice: null, highBid: null, initialQty: 0, remainingQty: 0, tp1FilledQty: 0, pending: null,
       };
       state.positions.push(position);

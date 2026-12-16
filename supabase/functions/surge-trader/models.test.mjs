@@ -150,6 +150,7 @@ test("the ARK 17:50 KST surge is screened out before loading the book", async ()
 test("aligned candles reject missing critical rows and retain the local high", () => {
   const futures = futuresBars(0.0995);
   assert.equal(futuresFlow(futures, CLOSE).multiple, 6);
+  assert.equal(futuresFlow(futures, CLOSE).breakoutLevel, 100 * 1.001);
   assert.ok(futuresFlow(futuresBars(0.1, true), CLOSE).retreat > 0.015);
   assert.equal(futuresFlow(futures.slice(1), CLOSE), null);
   const wrongClock = structuredClone(futures);
@@ -157,6 +158,7 @@ test("aligned candles reject missing critical rows and retain the local high", (
   assert.equal(futuresFlow(wrongClock, CLOSE), null);
   const spot = upbitBars("KRW-DATA", 0.0909);
   assert.equal(upbitFlow(spot, "KRW-DATA", CLOSE).quote, 2_841_000_000);
+  assert.equal(upbitFlow(spot, "KRW-DATA", CLOSE).breakoutLevel, 100 * 1.001);
   assert.equal(upbitFlow(spot.slice(1), "KRW-DATA", CLOSE), null);
   assert.equal(upbitFlow([spot[0], ...spot.slice(2)], "KRW-DATA", CLOSE), null);
 });
