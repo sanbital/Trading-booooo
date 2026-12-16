@@ -29,7 +29,7 @@ function rig(more = {}) {
       return { equity: 1000, available: 1000 };
     },
     async market() {
-      return { ask: 100, bid: 99.9, quantityStep: 0.01, observedAtMs: now };
+      return { ask: 100, bid: 99.9, askSize: 100, quantityStep: 0.01, observedAtMs: now };
     },
     async order(request) {
       requests.push(request);
@@ -201,6 +201,30 @@ test("the entry book must still hold the breakout level", async () => {
   assert.equal(h.requests.length, 0);
 });
 
+test("an IOC buy uses only the displayed quantity at its limit to verify minimum executable size", async () => {
+  let askSize = null;
+  const h = rig({
+    order: () => fill(0.5, 100, "PARTIALLY_FILLED_CANCELED"),
+    venue: {
+      async market() {
+        return { ask: 100, bid: 99.9, askSize, quantityStep: 0.01, minQuantity: 0.1, minNotional: 50,
+          observedAtMs: now };
+      },
+    },
+  });
+  const env = { ...h.env, candidates: [mkCandidate("AAA")] };
+  const unknown = await runLocked(env);
+  assert.equal(unknown.skipped[0].reason, "ENTRY_ASK_SIZE_UNVERIFIED");
+  askSize = 0.499;
+  const tooSmall = await runLocked(env);
+  assert.equal(tooSmall.skipped[0].reason, "ENTRY_EXECUTABLE_SIZE_BELOW_MINIMUM");
+  assert.equal(h.snapshots.length, 0);
+  askSize = 0.5;
+  await runLocked(env);
+  assert.equal(h.requests[0].quantity, 4);
+  assert.equal(h.state.positions[0].remainingQty, 0.5);
+});
+
 test("only a completed full bar below the frozen breakout level can trigger an early exit", async () => {
   let clock = 303000;
   let price = 98;
@@ -333,7 +357,7 @@ test("an independent unlisted signal reads only its native venue", async () => {
         async market(request) {
           quoteReads.push(request);
           assert.equal(request.venue, route);
-          return { ask: 100, bid: 99.9, quantityStep: 0.01, observedAtMs: now };
+          return { ask: 100, bid: 99.9, askSize: 100, quantityStep: 0.01, observedAtMs: now };
         },
       },
     });

@@ -61,11 +61,12 @@ test("signed read uses the futures host and validates native lot and timestamp",
     assert.equal(command.action, "quote");
     return Response.json({ ok: true, result: {
       exchange: "binance_futures", market, current: 4.01, best_bid: 4, best_ask: 4.02,
-      asks: [{}], bids: [{}], timing: { received_at_ms: timestamp },
+      asks: [{ price: 4.02, size: 13 }, { price: 4.03, size: 500 }], bids: [{}],
+      timing: { received_at_ms: timestamp },
     }});
   } }));
   assert.deepEqual(await venue.market({ venue: "binance_futures", symbol: market }), {
-    ask: 4.02, bid: 4, price: 4.01, timestamp, observedAtMs: timestamp,
+    ask: 4.02, bid: 4, askSize: 13, price: 4.01, timestamp, observedAtMs: timestamp,
     timestampSource: "GATEWAY_RECEIPT", quantityStep: 0.1, minQuantity: 1, minNotional: 5,
   });
 });

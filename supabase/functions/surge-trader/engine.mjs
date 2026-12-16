@@ -1,4 +1,4 @@
-import { decideExit, entryBookRejection, POLICY, sizeEntry } from "./risk.mjs";
+import { decideExit, entryBookRejection, floorToStep, POLICY, sizeEntry } from "./risk.mjs";
 import { FIVE_MINUTES_MS } from "./models.mjs";
 
 const FUTURES = "binance_futures";
@@ -295,8 +295,12 @@ export async function runLocked({
       const oppositeVenue = route === SPOT ? FUTURES : SPOT;
       const oppositeSymbol = route === SPOT ? candidate.futuresSymbol : candidate.upbitMarket;
       const nowBeforeReads = clock();
-      if (!signalIsCurrent(candidate, nowBeforeReads) || (state.cooldown[asset] ?? 0) > nowBeforeReads ||
-        state.positions.some((position) => position.asset === asset ||
+      if (!signalIsCurrent(candidate, nowBeforeReads)) continue;
+      if ((state.cooldown[asset] ?? 0) > nowBeforeReads) {
+        result.skipped.push({ asset, reason: "ASSET_COOLDOWN" });
+        continue;
+      }
+      if (state.positions.some((position) => position.asset === asset ||
           (position.venue === route && position.symbol === symbol) ||
           (position.venue === oppositeVenue && position.symbol === oppositeSymbol))) continue;
 
@@ -350,6 +354,16 @@ export async function runLocked({
       const size = sizeEntry({ ...portfolio, ...quote, venue: route });
       if (!size) {
         result.skipped.push({ asset: candidate.asset, reason: "ENTRY_SIZE_UNAVAILABLE" });
+        continue;
+      }
+      if (!Number.isFinite(quote.askSize) || quote.askSize < 0) {
+        result.skipped.push({ asset, reason: "ENTRY_ASK_SIZE_UNVERIFIED" });
+        continue;
+      }
+      const executableQty = floorToStep(Math.min(quote.askSize, size.quantity), quote.quantityStep);
+      if (!positive(executableQty) || !nearOrBelow(quote.minQuantity ?? 0, executableQty) ||
+        !nearOrBelow(quote.minNotional ?? 0, executableQty * quote.ask)) {
+        result.skipped.push({ asset, reason: "ENTRY_EXECUTABLE_SIZE_BELOW_MINIMUM" });
         continue;
       }
       const position = {

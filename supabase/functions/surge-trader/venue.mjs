@@ -211,10 +211,13 @@ export function createVenue(env, fetcher = fetch, { leaseToken, bindOrder } = {}
       const ask = valueOrThrow(quote.best_ask, "INVALID_SURGE_ASK");
       const bid = valueOrThrow(quote.best_bid, "INVALID_SURGE_BID");
       if (bid >= ask) throw fail("INVALID_SURGE_SPREAD");
+      const bestOffer = quote.asks[0];
+      const offerSize = Number(bestOffer?.price) === ask && bestOffer?.size != null ? Number(bestOffer.size) : NaN;
+      const askSize = Number.isFinite(offerSize) && offerSize >= 0 ? offerSize : null;
       const timestamp = valueOrThrow(quote.timing?.book_captured_at_ms ?? quote.timing?.received_at_ms,
         "SURGE_QUOTE_TIMESTAMP_UNVERIFIED");
       return {
-        ask, bid, price: valueOrThrow(quote.current, "INVALID_SURGE_QUOTE"), timestamp, observedAtMs: timestamp,
+        ask, bid, askSize, price: valueOrThrow(quote.current, "INVALID_SURGE_QUOTE"), timestamp, observedAtMs: timestamp,
         timestampSource: quote.timing.book_captured_at_ms == null ? "GATEWAY_RECEIPT" : "VENUE_BOOK",
         quantityStep: info ? valueOrThrow(info.quantity_step, "INVALID_SURGE_LOT_STEP") : 1e-8,
         minQuantity: info ? valueOrThrow(info.min_quantity, "INVALID_SURGE_MIN_QUANTITY") : 1e-8,
