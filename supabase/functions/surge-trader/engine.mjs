@@ -148,14 +148,24 @@ export async function runLocked({
   }
 
   async function reconcile(position) {
+    const intent = position.pending;
     let response;
     try {
-      response = await venue.lookup(position.pending);
+      response = await venue.lookup(intent);
     } catch (error) {
       result.errors.push({ asset: position.asset, stage: "LOOKUP", code: error.code ?? "LOOKUP_UNCONFIRMED" });
       return;
     }
-    await settle(position, response);
+    if (await settle(position, response)) return;
+    // A rejected sub-won market sell may never receive an exchange order ID.
+    if (response?.status === "NOT_FOUND" && intent.side === "SELL" &&
+      isSubWonSpotFill(intent.venue, intent.quantity, intent.referencePrice) &&
+      isSubWonSpotFill(position.venue, position.initialQty, position.entryPrice) &&
+      clock() - intent.plannedAtMs >= 120_000) {
+      state.positions.splice(state.positions.indexOf(position), 1);
+      await persist(state);
+      result.skipped.push({ asset: position.asset, reason: "SUB_WON_ORDER_NOT_FOUND" });
+    }
   }
 
   async function clearUnsubmitted(position, removePosition) {

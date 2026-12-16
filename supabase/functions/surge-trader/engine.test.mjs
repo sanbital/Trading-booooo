@@ -91,6 +91,22 @@ test("sub-won spot fills keep receipts without holding a tradable slot", async (
   assert.equal(h.state.receipts[0].filledQty, 0.00000929);
 });
 
+test("an aged sub-won sell missing on the exchange frees its slot without recording a fill", async () => {
+  const h = rig();
+  const position = (asset, plannedAtMs) => holding({
+    asset, symbol: "KRW-" + asset, entryPrice: 71.7, initialQty: 0.00000929, remainingQty: 0.00000929,
+    pending: { side: "SELL", venue: "upbit", symbol: "KRW-" + asset, plannedAtMs,
+      quantity: 0.00000929, referencePrice: 64.4, clientId: asset },
+  });
+  h.state.positions.push(position("AAA", now - 120000), position("BBB", now - 119999));
+  const outcome = await runLocked({ ...h.env, candidates: null });
+  assert.equal(h.lookupRequests.length, 2);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.state.receipts.length, 0);
+  assert.deepEqual(h.state.positions.map(({ asset }) => asset), ["BBB"]);
+  assert.equal(outcome.skipped[0].reason, "SUB_WON_ORDER_NOT_FOUND");
+});
+
 test("two independent native reads release a missing futures position without submitting a sell", async () => {
   for (const confirmedMissing of [true, false]) {
     let reads = 0;
