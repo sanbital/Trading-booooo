@@ -351,6 +351,10 @@ export async function runLocked({
           high: flow.high, close: flow.close });
         continue;
       }
+      if (nearOrBelow(flow.breakoutLevel, quote.ask * (1 - POLICY.hardStopPct))) {
+        result.skipped.push({ asset, reason: "ENTRY_BREAKOUT_BEYOND_HARD_STOP" });
+        continue;
+      }
       const size = sizeEntry({ ...portfolio, ...quote, venue: route });
       if (!size) {
         result.skipped.push({ asset: candidate.asset, reason: "ENTRY_SIZE_UNAVAILABLE" });

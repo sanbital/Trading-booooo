@@ -225,6 +225,27 @@ test("an IOC buy uses only the displayed quantity at its limit to verify minimum
   assert.equal(h.state.positions[0].remainingQty, 0.5);
 });
 
+test("an entry cannot use a breakout level beyond its hard-stop price", async () => {
+  const h = rig({ venue: {
+    async market({ symbol }) {
+      const book = symbol === "PORTALUSDT"
+        ? { ask: 0.01534, bid: 0.01533 } : { ask: 4.554, bid: 4.55 };
+      return { ...book, askSize: 1_000_000, quantityStep: 0.1, observedAtMs: now };
+    },
+  } });
+  const outcome = await runLocked({
+    ...h.env,
+    candidates: [
+      mkCandidate("PORTAL", { venue: "binance_futures", referenceAsk: 0.01534,
+        details: { flow: { high: 0.01556, close: 0.01536, breakoutLevel: 0.01312 } } }),
+      mkCandidate("PIEVERSE", { venue: "binance_futures", referenceAsk: 4.554,
+        details: { flow: { high: 4.5818, close: 4.5693, breakoutLevel: 4.4728 } } }),
+    ],
+  });
+  assert.deepEqual(outcome.skipped, [{ asset: "PORTAL", reason: "ENTRY_BREAKOUT_BEYOND_HARD_STOP" }]);
+  assert.deepEqual(h.requests.map(({ symbol }) => symbol), ["PIEVERSEUSDT"]);
+});
+
 test("only a completed full bar below the frozen breakout level can trigger an early exit", async () => {
   let clock = 303000;
   let price = 98;
