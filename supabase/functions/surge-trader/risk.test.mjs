@@ -57,6 +57,16 @@ test("plus ten routes the full residual, including a gap across both profit targ
   });
 });
 
+test("the holding deadline closes the full residual and retains hard-stop priority", () => {
+  const deadline = { holdUntilMs: 600000 };
+  assert.equal(action({ ...deadline, bid: 101, nowMs: 599999 }).reason, null);
+  assert.deepEqual(action({ ...deadline, bid: 105, remainingQty: 5, nowMs: 600000 }), {
+    highBid: 105, reason: "TIME_LIMIT", quantity: 5,
+  });
+  assert.equal(action({ ...deadline, bid: 90, nowMs: 600000 }).reason, "HARD_STOP");
+  assert.equal(action({ bid: 101, nowMs: 600000 }).reason, null);
+});
+
 test("tolerates binary arithmetic only at decimal step and threshold boundaries", () => {
   assert.equal(floorToStep(0.3 - 0.2, 0.01), 0.1);
   assert.equal(floorToStep(0.029, 0.01), 0.02);

@@ -4,7 +4,7 @@ import { POLICY } from "./risk.mjs";
 import { createVenue, GATEWAY_BUILD, STRATEGY } from "./venue.mjs";
 
 const FIVE_MINUTES = 300_000;
-const ENTRY_MODEL = "INDEPENDENT_SURGE_BREAKOUT_V2";
+const ENTRY_MODEL = "INDEPENDENT_SURGE_INTRADAY_V3";
 const env = (name: string) => Deno.env.get(name);
 
 function json(body: Record<string, unknown>, status = 200) {
@@ -192,10 +192,22 @@ Deno.serve(async (req) => {
     }
     const { candidates, coverage } = await scanSurges({ venue, closeMs });
     const summary = { ok: true, strategy: STRATEGY, entry_model: ENTRY_MODEL, venue, coverage, qualified: candidates.length };
-    console.info(JSON.stringify(summary));
+    console.info(JSON.stringify({ ...summary, candidate_symbols: candidates.map(({ symbol }) => symbol) }));
     if (!candidates.length) return json(summary);
     const outcome = await withLease(candidates, Math.min(...candidates.map((candidate) => candidate.expiresAtMs)));
     const execution = await outcome.json();
+    const result = execution.result as Awaited<ReturnType<typeof runLocked>> | undefined;
+    const symbols = new Map(candidates.map(({ asset, symbol }) => [asset, symbol]));
+    console.info(JSON.stringify({
+      event: "entry_dispatch", strategy: STRATEGY, entry_model: ENTRY_MODEL, venue, closeMs,
+      outcome: execution.outcome ?? "COMPLETED", status: outcome.status, pending: result?.pending ?? 0,
+      entries: result?.entries.map(({ symbol, venue, status }) => ({ symbol, venue, status })) ?? [],
+      skipped: result?.skipped.map(({ asset, reason }) => ({ asset, symbol: symbols.get(asset), reason })) ?? [],
+      errors: result?.errors.map(({ asset, stage, code }) => ({
+        asset, symbol: symbols.get(asset), stage,
+        code: /^[a-z_]{1,48}$|^[A-Z][A-Z_0-9]{0,47}$|^-[0-9]{1,5}$/.test(String(code)) ? code : "ENGINE_ERROR",
+      })) ?? [],
+    }));
     return json({ ...summary, ...execution }, outcome.status);
   } catch (error) {
     console.error(error instanceof Error ? error.name : "SURGE_RUNTIME_ERROR");

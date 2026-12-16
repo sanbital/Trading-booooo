@@ -75,7 +75,57 @@ test("fills up to two slots per venue and writes intent before submit", async ()
   assert.equal(h.state.positions.length, 4);
   assert.equal(h.state.positions[0].entryPrice, 100);
   assert.equal(h.state.positions[0].initialQty, 12);
+  assert.ok(h.state.positions.every(({ holdUntilMs }) => holdUntilMs === now + 1_800_000));
   assert.equal(h.state.receipts[0].reason, "INDEPENDENT_SURGE");
+});
+
+test("sub-won spot fills keep receipts without holding a tradable slot", async () => {
+  const h = rig({ order: () => fill(0.00000929, 71.7, "PARTIALLY_FILLED_CANCELED") });
+  h.state.positions.push(holding({ asset: "DDD", symbol: "KRW-DDD", initialQty: 0.0001, remainingQty: 0.0001 }));
+  h.state.positions.push(holding({ asset: "BBB", symbol: "KRW-BBB" }));
+  const outcome = await runLocked({ ...h.env, candidates: [mkCandidate("AAA")] });
+  assert.equal(outcome.skipped[0].reason, "SUB_WON_RESIDUAL");
+  assert.equal(h.requests[0].symbol, "KRW-AAA");
+  assert.deepEqual(h.state.positions.map(({ symbol }) => symbol), ["KRW-BBB"]);
+  assert.equal(h.state.receipts[0].dust, true);
+  assert.equal(h.state.receipts[0].filledQty, 0.00000929);
+});
+
+test("two independent native reads release a missing futures position without submitting a sell", async () => {
+  for (const confirmedMissing of [true, false]) {
+    let reads = 0;
+    const h = rig({ venue: {
+      async market() {
+        return { bid: 98, ask: 98.05, quantityStep: 0.01, observedAtMs: now };
+      },
+      async portfolio() {
+        reads++;
+        return { positions: [], observation: {
+          id: "snapshot-" + (confirmedMissing ? reads : 1),
+          received_at_ms: now,
+          source: "BINANCE_ACCOUNT_REST",
+        } };
+      },
+    } });
+    h.state.positions.push(holding({ venue: "binance_futures", symbol: "AAAUSDT", highBid: 106 }));
+    const outcome = await runLocked({ ...h.env, candidates: null });
+    assert.equal(reads, 2);
+    assert.equal(h.requests.length, 0);
+    assert.equal(h.state.receipts.length, 0);
+    assert.equal(h.state.positions.length, confirmedMissing ? 0 : 1);
+    assert.equal(outcome.skipped[0].reason,
+      confirmedMissing ? "NO_NATIVE_POSITION_RECONCILED" : "EXIT_EXPOSURE_OR_QUOTE_UNVERIFIED");
+  }
+});
+
+test("the venue tick exits an expired trade while leaving a legacy position on its own rules", async () => {
+  const h = rig();
+  h.state.positions.push(holding({ holdUntilMs: now, openedAtMs: now - 1_800_000 }));
+  h.state.positions.push(holding({ asset: "BBB", symbol: "KRW-BBB", openedAtMs: now - 10_800_000 }));
+  await runLocked({ ...h.env, candidates: null });
+  assert.deepEqual(h.requests.map(({ reason, quantity, symbol }) => ({ reason, quantity, symbol })),
+    [{ reason: "TIME_LIMIT", quantity: 10, symbol: "KRW-AAA" }]);
+  assert.deepEqual(h.state.positions.map(({ symbol }) => symbol), ["KRW-BBB"]);
 });
 
 test("pending buys occupy only their own venue slots", async () => {

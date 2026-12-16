@@ -6,6 +6,7 @@ export const POLICY = Object.freeze({
   tp1Fraction: 0.50,
   tp2Pct: 0.10,
   hardStopPct: 0.10,
+  maxHoldMs: Object.freeze({ binance_futures: 30 * 60_000, upbit: 30 * 60_000 }),
 });
 
 function positive(value) {
@@ -66,7 +67,7 @@ export function sizeEntry({
 
 export function decideExit({
   entryPrice, highBid, initialQty, remainingQty, tp1FilledQty = 0, bid, quantityStep,
-  breakoutLevel, confirmedClose,
+  breakoutLevel, confirmedClose, holdUntilMs, nowMs,
 }) {
   const hold = { highBid, reason: null, quantity: 0 };
   if (![entryPrice, initialQty, bid, quantityStep].every(positive) ||
@@ -85,6 +86,9 @@ export function decideExit({
   }
   if (comparePrice(bid, entryPrice * (1 + POLICY.tp2Pct)) >= 0) {
     return { highBid: hold.highBid, reason: "TP2", quantity: whole };
+  }
+  if (Number.isSafeInteger(holdUntilMs) && holdUntilMs > 0 && nowMs >= holdUntilMs) {
+    return { highBid: hold.highBid, reason: "TIME_LIMIT", quantity: whole };
   }
   if (comparePrice(bid, tp1Price) >= 0) {
     const target = floorToStep(initialQty * POLICY.tp1Fraction, quantityStep);

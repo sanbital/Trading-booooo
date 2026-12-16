@@ -54,6 +54,19 @@ function hasExposure(portfolio, symbol) {
     Boolean(portfolio.positions?.some((row) => row.symbol === symbol && positive(row.quantity)));
 }
 
+function nativeFuturesAbsence(portfolio, symbol, now) {
+  const observation = portfolio?.observation;
+  const observedAtMs = observation?.received_at_ms;
+  if (observation?.source !== "BINANCE_ACCOUNT_REST" || typeof observation.id !== "string" ||
+    !Number.isSafeInteger(observedAtMs) || now - observedAtMs < -1000 || now - observedAtMs > QUOTE_MAX_AGE ||
+    !Array.isArray(portfolio.positions) || hasExposure(portfolio, symbol)) return null;
+  return observation.id;
+}
+
+function isSubWonSpotFill(venue, quantity, price) {
+  return venue === SPOT && positive(quantity) && positive(price) && quantity * price < 1;
+}
+
 function canClose(portfolio, position, quantity) {
   // The production adapter supplies exchange positions. Active-symbol summaries
   // still guard against a missing position when used by another adapter.
@@ -96,11 +109,13 @@ export async function runLocked({
     if (!terminalEvidence(response, intent)) return false;
     const now = clock();
     const filledQty = response.filledQty;
+    const dust = intent.side === "BUY" && isSubWonSpotFill(intent.venue, filledQty, response.averagePrice);
     const receipt = {
       asset: position.asset, venue: intent.venue, symbol: intent.symbol,
       side: intent.side, reason: intent.reason, clientId: intent.clientId,
       status: response.status, filledQty, averagePrice: response.averagePrice, orderId: response.orderId,
       settledAtMs: now,
+      ...(dust ? { dust: true } : {}),
     };
     state.receipts.push(receipt);
     if (state.receipts.length > RECEIPT_LIMIT) state.receipts.splice(0, state.receipts.length - RECEIPT_LIMIT);
@@ -108,10 +123,11 @@ export async function runLocked({
 
     if (intent.side === "BUY") {
       state.cooldown[position.asset] = now + COOLDOWN;
-      if (filledQty > 0) {
+      if (filledQty > 0 && !dust) {
         Object.assign(position, {
           entryPrice: response.averagePrice, highBid: response.averagePrice,
           initialQty: filledQty, remainingQty: filledQty, tp1FilledQty: 0, openedAtMs: now,
+          holdUntilMs: now + POLICY.maxHoldMs[position.venue],
         });
       } else {
         state.positions.splice(state.positions.indexOf(position), 1);
@@ -182,6 +198,14 @@ export async function runLocked({
     await settle(position, response);
   }
 
+  const dustPositions = state.positions.filter((position) => !position.pending &&
+    isSubWonSpotFill(position.venue, position.initialQty, position.entryPrice));
+  for (const position of dustPositions) {
+    state.positions.splice(state.positions.indexOf(position), 1);
+    result.skipped.push({ asset: position.asset, reason: "SUB_WON_RESIDUAL" });
+  }
+  if (dustPositions.length) await persist(state);
+
   const previouslyPending = new Set();
   for (const position of [...state.positions]) {
     if (!position.pending) continue;
@@ -203,7 +227,7 @@ export async function runLocked({
         result.skipped.push({ asset: position.asset, reason: "STALE_EXIT_QUOTE" });
         continue;
       }
-      const exitInput = { ...position, bid: quote.bid, quantityStep: quote.quantityStep };
+      const exitInput = { ...position, bid: quote.bid, quantityStep: quote.quantityStep, nowMs: clock() };
       let decision = decideExit(exitInput);
       const closeMs = Math.floor((clock() - 2800) / FIVE_MINUTES_MS) * FIVE_MINUTES_MS;
       if (!decision.reason && positive(position.breakoutLevel) && quote.bid < position.breakoutLevel &&
@@ -227,6 +251,18 @@ export async function runLocked({
       } catch (error) {
         result.errors.push({ asset: position.asset, stage: "EXIT_EXPOSURE", code: error.code ?? "PORTFOLIO_UNAVAILABLE" });
         continue;
+      }
+      const absent = position.venue === FUTURES ? nativeFuturesAbsence(portfolio, position.symbol, clock()) : null;
+      if (absent) {
+        // A second independent read prevents a stale mirror from freeing a live slot.
+        const confirmed = await venue.portfolio(position.venue).catch(() => null);
+        const absence = nativeFuturesAbsence(confirmed, position.symbol, clock());
+        if (absence && absence !== absent) {
+          state.positions.splice(state.positions.indexOf(position), 1);
+          await persist(state);
+          result.skipped.push({ asset: position.asset, reason: "NO_NATIVE_POSITION_RECONCILED" });
+          continue;
+        }
       }
       if (!canClose(portfolio, position, decision.quantity) || !quoteIsCurrent(quote, clock())) {
         result.skipped.push({ asset: position.asset, reason: "EXIT_EXPOSURE_OR_QUOTE_UNVERIFIED" });
