@@ -23,6 +23,11 @@ test('refuse missing evidence, infeasible, duplicate, unsupported and unsafe cas
  assert.throws(()=>validateScenario({...q,symbol:'ABC/DEF'}));
  assert.equal(check(a,{...o,algos:[{symbol:'BTCUSDT'}]}).duplicate_check,false);
  assert.equal(check({...a,availableBalance:100}).portfolio_risk.feasible,false);
+ assert.equal(check({...a,availableBalance:100}).portfolio_risk.budget_available,false);
+ const blocked=check(a,{...o,orders:[{symbol:'BTCUSDT'}]});
+ assert.equal(blocked.portfolio_risk.symbol_pending,true);
+ assert.equal(blocked.duplicate_check,false);
+ assert.equal(blocked.liquidation_buffer,true);
  assert.equal(check({...a,canTrade:false}).account_permissions,false);
  assert.equal(check(a,o,{...q,stop:115}).liquidation_buffer,false);
  assert.equal(check(a,o,{...q,side:'LONG',stop:99,targets:[101,102,103]}).exit_support,false);

@@ -33,6 +33,8 @@ function url([key,s,frame,end,n]:[string,string,string,number,number]) {
  const symbol=s+'USDT'
  if(key==='depth')return F+'depth?symbol='+symbol+'&limit=100'
  if(key==='book')return U+'orderbook?markets=KRW-'+s
+ if(key==='perpindex')return F+'premiumIndex?symbol='+symbol
+ if(key==='basis5m')return 'https://fapi.binance.com/futures/data/basis?pair='+symbol+'&contractType=PERPETUAL&period=5m&limit=3'
  if(key==='spot')return 'https://api.binance.com/api/v3/ticker/price?symbol='+symbol
  if(key==='funding')return F+'fundingRate?symbol='+symbol+'&limit=500'+(end?'&endTime='+Number(end):'')
  if(Object.hasOwn(ratios,key))return 'https://fapi.binance.com/futures/data/'+ratios[key]+'?symbol='+symbol+'&period=1h&limit=30'

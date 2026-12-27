@@ -75,3 +75,26 @@ class Evidence(unittest.TestCase):
         }
         add_risk(c, Client())
         self.assertNotIn("account_permissions", c["metrics"])
+
+    def test_index_basis_without_spot(self):
+        from markets import basis_observation
+
+        now = 1800000000000
+        perp = {"price": 101, "ts": now}
+        index = {"symbol": "ABCUSDT", "time": now, "indexPrice": "100"}
+        rate = basis_observation("ABC", now, perp, index, None)
+        self.assertAlmostEqual(rate["basis"], 0.01)
+        self.assertIsNone(basis_observation("XYZ", now, perp, index, None))
+        index["time"] -= 310000
+        self.assertIsNone(basis_observation("ABC", now, perp, index, None))
+        series = [
+            dict(
+                pair="ABCUSDT",
+                contractType="PERPETUAL",
+                futuresPrice=99,
+                indexPrice=100,
+                timestamp=now - 320000,
+            )
+        ]
+        rate = basis_observation("ABC", now, perp, index, series)
+        self.assertAlmostEqual(rate["basis"], -0.01)

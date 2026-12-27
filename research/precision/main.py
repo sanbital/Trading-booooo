@@ -282,7 +282,7 @@ if __name__ == "__main__":
             for s in os.getenv("FOCUS", "").upper().split(",")
             if re.fullmatch("[A-Z0-9]{1,20}", s)
         )
-    )[:3]
+    )[:5]
     try:
         report = run(client, now, focus)
     except Exception as e:
