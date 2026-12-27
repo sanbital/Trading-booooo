@@ -23,11 +23,14 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
       - name: Install numerical packages
         run: |
           python3 -m venv "$RUNNER_TEMP/precision-venv"
           echo "$RUNNER_TEMP/precision-venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/precision-venv/bin/python3" -m pip install --only-binary=:all: numpy==2.2.6 pandas==2.2.3
+          "$RUNNER_TEMP/precision-venv/bin/python3" -m pip install --only-binary=:all: numpy==2.3.5 pandas==2.2.3
       - name: Test gates and replay
         working-directory: research/precision
         run: python3 -m unittest -v
