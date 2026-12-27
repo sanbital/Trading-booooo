@@ -130,7 +130,7 @@ jobs:
             });
             if (!response.ok) {
               const error = await response.json().catch(() => ({}));
-              throw new Error(`GATEWAY_READ_HTTP_${response.status}_${String(error.code || 'UNKNOWN').replace(/[^A-Z0-9_]/g, '')}`);
+              throw new Error(`GATEWAY_READ_HTTP_${response.status}_${String(error.code || 'UNKNOWN').toUpperCase().replace(/[^A-Z0-9_]/g, '')}`);
             }
             return response.json();
           };
@@ -219,5 +219,5 @@ jobs:
 
           check_paused
           trap 'check_paused' EXIT
-          stage_app "$UPBIT_APP" fly.toml upbit
           stage_app "$FUTURES_APP" fly.binance.toml binance_futures
+          stage_app "$UPBIT_APP" fly.toml upbit
