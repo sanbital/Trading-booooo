@@ -15,6 +15,7 @@ COPY scheduler-orchestrator.mjs ./scheduler-orchestrator.mjs
 COPY scheduler-repository.mjs ./scheduler-repository.mjs
 COPY order-writer-fence.mjs ./order-writer-fence.mjs
 COPY surge-order-authority.mjs ./surge-order-authority.mjs
+COPY manual-order-replace.mjs ./manual-order-replace.mjs
 COPY manual-order-cancel.mjs ./manual-order-cancel.mjs
 COPY manual-order-authority.mjs ./manual-order-authority.mjs
 COPY manual-order-profit.mjs ./manual-order-profit.mjs
