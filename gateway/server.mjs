@@ -1,5 +1,7 @@
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
+import { assertManualOrder, assertManualSignature, isManualOrder } from "./manual-order-authority.mjs";
+import { assertManualSymbolBudget, MANUAL_MARGIN_FRACTION } from "./manual-order-budget.mjs";
 import {createVenueReadCache} from './venue-read-cache.mjs';
 import {startAccountStream,conservativeStreamAccount} from './futures-account-stream.mjs';
 import {startExecutionStreams} from './futures-market-stream.mjs';
@@ -48,7 +50,7 @@ const VERSION = "8.0.3-P10-REGIME-ROUTER-V3-SAFE-EXIT";
  *
  * Bump this on every gateway release.
  */
-const GATEWAY_BUILD = "2026-12-13-joint-surge-v1";
+const GATEWAY_BUILD = "2026-12-27-manual-only-v1";
 // Keep exactly one audited previous protocol revision during the rolling cutover. Both the
 // old engine/new gateway and new engine/old gateway therefore remain order-compatible;
 // arbitrary or older revisions stay rejected.
@@ -64,11 +66,14 @@ const UPBIT_SECRET_KEY = env("UPBIT_SECRET_KEY");
 const BINANCE_API_KEY = env("BINANCE_API_KEY");
 const BINANCE_SECRET_KEY = env("BINANCE_SECRET_KEY");
 const SHARED_SECRET = env("GATEWAY_SHARED_SECRET");
+const MANUAL_ORDER_SECRET = env("MANUAL_ORDER_SECRET");
 const SUPABASE_URL = env("SUPABASE_URL").replace(/\/$/, "");
 const AUTOTRADE_TOKEN = env("AUTOTRADE_ACCESS_TOKEN");
 const ORDER_WRITER_REQUIRED = boolEnv("ORDER_WRITER_REQUIRED", false);
 const writerDatabase = { url: SUPABASE_URL, key: env("SUPABASE_SERVICE_ROLE_KEY") };
-const SURGE_GATEWAY_WRITE_ENABLED = boolEnv("SURGE_GATEWAY_WRITE_ENABLED", false);
+// Automatic trading is retired. A future deployment cannot turn it back on by
+// leaving an old Fly secret behind. Manual orders use a distinct signing key.
+const SURGE_GATEWAY_WRITE_ENABLED = false;
 const surgeOrderAuthority = createSurgeOrderAuthority({
   enabled: SURGE_GATEWAY_WRITE_ENABLED,
   protocol: VERSION,
@@ -2587,6 +2592,38 @@ function assertReadOnlyAction(command) {
   }
 }
 
+async function claimManualOrder(command) {
+  if (!writerDatabase.url || !writerDatabase.key) {
+    throw Object.assign(Error('MANUAL_DATABASE_UNAVAILABLE'), { status: 503 });
+  }
+  let response;
+  try {
+    response = await fetch(`${writerDatabase.url}/rest/v1/rpc/manual_order_claim`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
+      headers: { 'content-type': 'application/json', apikey: writerDatabase.key,
+        Authorization: `Bearer ${writerDatabase.key}` },
+      body: JSON.stringify({ p_command: command }),
+    });
+  } catch {
+    throw Object.assign(Error('MANUAL_CLAIM_UNAVAILABLE'), { status: 503 });
+  }
+  if (!response.ok) throw Object.assign(Error('MANUAL_CLAIM_UNAVAILABLE'), { status: 503 });
+  const claimed = await response.json();
+  if (claimed !== true) throw Object.assign(Error('MANUAL_CLAIM_REFUSED'), { status: 409 });
+}
+
+async function manualCreateOrder(command) {
+  const futures = command.exchange === 'binance_futures';
+  const [portfolio, pending] = await Promise.all([
+    futures ? p10Portfolio('binance_futures', true) : upbitPortfolio(),
+    futures ? openOrderEvidence(true) : openOrders('upbit', command.order.market),
+  ]);
+  assertManualSymbolBudget(command, portfolio, pending);
+  return futures
+    ? binanceFuturesCreateOrder(command.order, 2500, command.leverage)
+    : upbitCreateOrder(command.order, 2500);
+}
+
 async function handleCommand(command) {
   if (!surgeOrderAuthority.inScope(command)) assertReadOnlyAction(command);
   const exchange = validateExchange(command?.exchange);
@@ -2962,6 +2999,10 @@ export function createServer() {
             authorization_configured: Boolean(SHARED_SECRET && writerDatabase.url && writerDatabase.key),
             native_order_test: true,
           },
+          manual_order_gateway: {
+            enabled: MANUAL_ORDER_SECRET.length >= 32 && Boolean(writerDatabase.url && writerDatabase.key) && ORDER_WRITER_REQUIRED,
+            max_margin_fraction_per_symbol: MANUAL_MARGIN_FRACTION,
+          },
           capabilities: {
             writer_http_fencing: true,
             p10_top_of_book_batch: true,
@@ -3000,6 +3041,20 @@ export function createServer() {
       let result;
       if (isSurgeOrder(command)) {
         result = await surgeOrderAuthority.run(command, () => handleCommand(command));
+      } else if (isManualOrder(command)) {
+        assertManualSignature({
+          secret: MANUAL_ORDER_SECRET,
+          timestamp: req.headers["x-gateway-ts"],
+          nonce: req.headers["x-gateway-nonce"],
+          rawBody: raw,
+          signature: req.headers["x-manual-signature"],
+        });
+        assertManualOrder(command);
+        assertOrderEngineVersion(command);
+        await claimManualOrder(command);
+        result = await orderWriterFence.run(command, () => withOrderTiming(() =>
+          manualCreateOrder(command)
+        ));
       } else {
         assertReadOnlyAction(command);
         result = command?.action === "surge_order_test"

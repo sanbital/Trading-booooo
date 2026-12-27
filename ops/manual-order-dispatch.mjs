@@ -1,0 +1,97 @@
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { assertManualOrder } from '../gateway/manual-order-authority.mjs';
+import { assertManualSymbolBudget, MANUAL_MARGIN_FRACTION } from '../gateway/manual-order-budget.mjs';
+
+const exchange = process.env.EXCHANGE;
+const app = exchange === 'upbit' ? process.env.UPBIT_APP :
+  exchange === 'binance_futures' ? process.env.BINANCE_APP : null;
+const token = process.env.LEARNING_ACCESS_TOKEN;
+if (!app || !token || token.length < 32 || !process.env.ORDER_JSON) throw Error('MANUAL_DISPATCH_CONFIG');
+const secretResponse = await fetch('https://api.supabase.com/v1/projects/etaajwpernzrcdrifdnw/database/query', {
+  method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+  headers: { authorization: `Bearer ${process.env.SUPABASE_ACCESS_TOKEN}`, 'content-type': 'application/json' },
+  body: JSON.stringify({ query: "select token from public.edge_internal_tokens where name='manual-order-gateway'" }),
+});
+if (!secretResponse.ok) throw Error('MANUAL_SECRET_UNAVAILABLE');
+const secretRows = await secretResponse.json();
+const manualSecret = Array.isArray(secretRows) && secretRows.length === 1 ? secretRows[0]?.token : null;
+if (typeof manualSecret !== 'string' || !/^[a-f0-9]{64}$/.test(manualSecret)) {
+  throw Error('MANUAL_SECRET_MISSING');
+}
+const origin = `https://${app}.fly.dev`;
+const secret = label => createHash('sha256').update(`${label}:${token}`).digest('hex');
+const baseSecret = secret('gateway');
+
+async function signedRead(action, extra = {}) {
+  const body = JSON.stringify({ exchange, action, ...extra });
+  const timestamp = String(Date.now()), nonce = randomUUID();
+  const signature = createHmac('sha256', baseSecret).update(`${timestamp}\n${nonce}\n${body}`).digest('hex');
+  const response = await fetch(`${origin}/v1/command`, { method: 'POST', body,
+    redirect: 'error', signal: AbortSignal.timeout(15000), headers: {
+      'content-type': 'application/json', 'x-gateway-ts': timestamp,
+      'x-gateway-nonce': nonce, 'x-gateway-signature': signature,
+    } });
+  const data = await response.json();
+  if (!response.ok || data?.ok !== true) throw Error(`MANUAL_READ_FAILED_${response.status}`);
+  return data.result;
+}
+
+const healthResponse = await fetch(`${origin}/health`, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+if (!healthResponse.ok) throw Error('MANUAL_HEALTH_FAILED');
+const health = await healthResponse.json();
+if (health.ok !== true || health.deployment_commit !== process.env.GITHUB_SHA ||
+  health.scheduler_enabled !== false || health.surge_order_gateway?.enabled !== false ||
+  health.manual_order_gateway?.enabled !== true || health.order_writer?.required !== true ||
+  health.manual_order_gateway?.max_margin_fraction_per_symbol !== MANUAL_MARGIN_FRACTION ||
+  health.keys_configured?.[exchange] !== true) throw Error('MANUAL_GATEWAY_NOT_READY');
+
+const order = JSON.parse(process.env.ORDER_JSON);
+const command = { exchange, action: 'create_order', manual_order: true,
+  engine_version: health.version, order };
+if (exchange === 'binance_futures' && order.position_effect === 'OPEN') {
+  command.leverage = Number(process.env.LEVERAGE);
+}
+assertManualOrder(command);
+const [portfolio, pending] = await Promise.all([
+  signedRead('portfolio'),
+  exchange === 'binance_futures' ? signedRead('v18_open_orders') :
+    signedRead('open_orders', { market: order.market }),
+]);
+if (portfolio?.exchange !== exchange || !Array.isArray(portfolio.accounts)) {
+  throw Error('MANUAL_PORTFOLIO_UNVERIFIED');
+}
+if (exchange === 'binance_futures' && !Array.isArray(portfolio.positions)) {
+  throw Error('MANUAL_FUTURES_POSITIONS_UNVERIFIED');
+}
+assertManualSymbolBudget(command, portfolio, pending);
+
+const body = JSON.stringify(command);
+const timestamp = String(Date.now()), nonce = randomUUID();
+const signature = createHmac('sha256', baseSecret).update(`${timestamp}\n${nonce}\n${body}`).digest('hex');
+const manualSignature = createHmac('sha256', manualSecret).update(`${timestamp}\n${nonce}\n${body}`).digest('hex');
+let response;
+try {
+  response = await fetch(`${origin}/v1/command`, { method: 'POST', body,
+    redirect: 'error', signal: AbortSignal.timeout(20000), headers: {
+      'content-type': 'application/json', 'x-gateway-ts': timestamp,
+      'x-gateway-nonce': nonce, 'x-gateway-signature': signature,
+      'x-manual-signature': manualSignature,
+    } });
+} catch {
+  console.error(JSON.stringify({ identifier: order.identifier, status: 'UNKNOWN',
+    instruction: 'Read the exchange order by exact client identifier before any retry.' }));
+  process.exit(1);
+}
+const data = await response.json().catch(() => ({}));
+if (!response.ok || data.ok !== true) {
+  console.error(JSON.stringify({ identifier: order.identifier, status: 'UNCONFIRMED',
+    code: data.code ?? `HTTP_${response.status}`, submissionPhase: data.submissionPhase ?? null,
+    exchangeSubmissionAttempted: data.exchangeSubmissionAttempted ?? null }));
+  process.exitCode = 1;
+} else {
+  const result = data.result?.order ?? data.result;
+  console.log(JSON.stringify({ identifier: order.identifier, status: result?.status ?? 'UNKNOWN',
+    exchange_order_id: result?.exchange_order_id ?? null,
+    executed_volume: result?.executed_volume ?? null, average_price: result?.average_price ?? null,
+    reconciliation_pending: data.result?.reconciliation_pending ?? false }));
+}

@@ -38,7 +38,8 @@ export function createOrderWriterFence({required=false,authorize,acquireLegacy})
       if(!envelope&&acquireLegacy){
         // Retired P10 entry cannot use the management compatibility path. Existing
         // native stops/explicit reduce-only CLOSE remain supported under the account writer.
-        if(command.action==='create_order'&&!(['BUY','SELL'].includes(command.order?.side)&&command.order?.position_effect==='CLOSE'))throw refusal('FINAL_BUY_WRITER_REQUIRED');
+        if(command.action==='create_order'&&command.manual_order!==true&&
+          !(['BUY','SELL'].includes(command.order?.side)&&command.order?.position_effect==='CLOSE'))throw refusal('FINAL_BUY_WRITER_REQUIRED');
         if(!['create_order','cancel_order','v17_create_stop','v17_cancel_stop'].includes(command.action))throw refusal('LEGACY_MANAGEMENT_ACTION_REQUIRED');
         legacy=await acquireLegacy(command);envelope=legacy?.envelope;
       }
@@ -85,7 +86,7 @@ export function createGatewayAuthorizer({url,key,fetchImpl=fetch,timeoutMs=2500}
     if (!url || !key) throw refusal('WRITER_DB_CREDENTIALS_MISSING');
     let response;
     try{
-      response=await fetchImpl(`${url}/rest/v1/rpc/v17_gateway_authorize_evidence`,{
+      response=await fetchImpl(`${url}/rest/v1/rpc/${command.manual_order===true?'manual_gateway_authorize':'v17_gateway_authorize_evidence'}`,{
         method:'POST',signal:AbortSignal.timeout(timeoutMs),
         headers:{'content-type':'application/json',apikey:key,Authorization:`Bearer ${key}`},
         body:JSON.stringify({p_key:envelope.execution_key,p_account:envelope.account_key,
