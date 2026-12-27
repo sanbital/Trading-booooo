@@ -1,3 +1,4 @@
+import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
 import { assertManualOrder, assertManualSignature, isManualOrder } from "./manual-order-authority.mjs";
@@ -1661,7 +1662,29 @@ async function surgeFuturesEntryObservation(symbol) {
   return observation;
 }
 
-async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverage = null,accountStream=null) {
+async function manualEntryEvidence(command, dual, info) {
+  if (!FUTURES_STREAM_READS) throw Object.assign(Error('MANUAL_STREAM_REQUIRED'), {status: 503});
+  return prepareManualEntry(command, {
+    dual,
+    read: async () => {
+      const snapshot = await streamReadOrRecovery();
+      const account = conservativeStreamAccount(snapshot, symbol => futuresMarketStream?.mark(symbol));
+      const portfolio = buildFuturesPortfolio(account, {});
+      portfolio.positions_complete = account.positions.every(p => p.symbol && p.positionAmt != null &&
+        String(p.positionAmt).trim() !== '' && Number.isFinite(Number(p.positionAmt)) &&
+        (Number(p.positionAmt) === 0 || p.symbol.endsWith('USDT')));
+      return { ...snapshot, portfolio };
+    },
+    arm: async (stop, observation) => (await futuresRequest('POST', '/fapi/v1/algoOrder',
+      { ...stop, triggerPrice: formatStep(stop.triggerPrice, info.price_tick) }, {
+        timeoutMs: 5000, beforeSend: () => futuresAccountStream.assertSubmission(observation),
+      })).data,
+    disarm: async clientAlgoId => (await futuresRequest('DELETE', '/fapi/v1/algoOrder',
+      { clientAlgoId }, { timeoutMs: 5000 })).data,
+  });
+}
+
+async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverage = null, accountStream = null, manual = null) {
   const [info,dual] = await Promise.all([binanceFuturesExchangeInfo(payload.market),futuresPositionSideDual()]);
   const intent = resolveFuturesIntent(payload);
   const openingLeverage = intent.effect === "OPEN"
@@ -1679,10 +1702,20 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
   const surgeEntry = scoped && conformed.intent.effect === "OPEN";
   if (surgeEntry) await surgeFuturesEntryObservation(info.symbol);
-  if (conformed.intent.effect === "OPEN") {
-    await ensureFuturesLeverage(info.symbol, openingLeverage);
+  if (manual && (Number(conformed.order.quantity) !== payload.quantity ||
+    Number(conformed.order.price) !== payload.price ||
+    (payload.stop_price != null && floorStep(payload.stop_price, info.price_tick) !== payload.stop_price))) {
+    throw Object.assign(Error('MANUAL_TICK_OR_LOT_MISMATCH'), { status: 400 });
   }
-  const orderObservation = surgeEntry ? await surgeFuturesEntryObservation(info.symbol) : accountStream?.observation;
+  if (conformed.intent.effect === "OPEN") {
+    const applied = await ensureFuturesLeverage(info.symbol, openingLeverage);
+    if (manual && applied.leverage !== openingLeverage) throw Error('MANUAL_LEVERAGE_UNVERIFIED');
+  }
+  // Leverage changes and native stops invalidate the previous account snapshot.
+  const prepared = manual ? await manualEntryEvidence(manual, dual, info) : null;
+  const orderObservation = surgeEntry ? await surgeFuturesEntryObservation(info.symbol)
+    : prepared?.observation ?? accountStream?.observation;
+  let entrySending = false;
   let normalized;
   let rawAcknowledgement;
   try {
@@ -1691,9 +1724,11 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
       beforeSend:(FUTURES_STREAM_READS&&intent.effect==='OPEN')||accountStream?.required===true?()=>{
        if(!futuresAccountStream)throw Object.assign(Error('ACCOUNT_STREAM_STARTING'),{status:503,exchangeSubmissionAttempted:false,submissionPhase:'PRE_SEND'});
        futuresAccountStream.assertSubmission(orderObservation);
+       entrySending = true;
       }:null,
     })).data;
   } catch (error) {
+    if (prepared?.cleanup && !entrySending) await prepared.cleanup();
     if(error?.submissionPhase==='PRE_SEND'&&error.exchangeSubmissionAttempted===false)throw error;
     if (
       ["AbortError", "TypeError"].includes(error?.name) || Number(error?.status) >= 500 ||
@@ -2620,7 +2655,8 @@ async function manualCreateOrder(command) {
   ]);
   assertManualSymbolBudget(command, portfolio, pending);
   return futures
-    ? binanceFuturesCreateOrder(command.order, 2500, command.leverage)
+    ? binanceFuturesCreateOrder(command.order, command.order.stop_price ? 0 : 2500, command.leverage,
+      null, command.order.position_effect === 'OPEN' ? command : null)
     : upbitCreateOrder(command.order, 2500);
 }
 

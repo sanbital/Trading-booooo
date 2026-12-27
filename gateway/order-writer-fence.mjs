@@ -25,7 +25,7 @@ export async function beforeExchangeMutation({required,venue,method,path}) {
 }
 export function markExchangeMutationAttempt({venue,method,path}){
  const c=mutationContext.getStore();if(!c||venue!=='binance_futures'||['GET','HEAD'].includes(method))return;
- if(c.command.action!=='create_order'||path==='/fapi/v1/order')c.attempted=true;
+ if(c.command.action!=='create_order'||path==='/fapi/v1/order'||path==='/fapi/v1/algoOrder')c.attempted=true;
  c.timings.exchange_request_at_ms=Date.now();
 }
 

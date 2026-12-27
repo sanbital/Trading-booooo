@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 const keys = new Set(['exchange', 'action', 'manual_order', 'engine_version', 'order', 'leverage']);
 const orderKeys = new Set(['market', 'identifier', 'side', 'quantity', 'type', 'price',
-  'time_in_force', 'position_side', 'position_effect']);
+  'time_in_force', 'position_side', 'position_effect', 'stop_price']);
 const ownKeys = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).every(key => allowed.has(key));
 const finitePositive = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -22,6 +22,10 @@ export function assertManualOrder(command) {
   if (!symbol.test(order.market) || !/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(order.identifier) ||
     !['BUY', 'SELL'].includes(order.side) || !finitePositive(order.quantity) ||
     !['LIMIT', 'LIMIT_MAKER', 'MARKET'].includes(order.type)) refuse('MANUAL_ORDER_VALUE_INVALID');
+  if ('stop_price' in order && (!futures || order.position_effect !== 'OPEN' ||
+    order.position_side !== 'SHORT' || order.type !== 'LIMIT_MAKER' ||
+    !finitePositive(order.stop_price) || order.stop_price <= order.price ||
+    'time_in_force' in order)) refuse('MANUAL_STOP_INVALID');
   if (order.type === 'MARKET') {
     if ((futures ? order.position_effect !== 'CLOSE' : order.side !== 'SELL') ||
       'price' in order || 'time_in_force' in order) {

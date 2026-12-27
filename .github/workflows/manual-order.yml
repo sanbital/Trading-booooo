@@ -54,7 +54,6 @@ jobs:
       - name: Submit once through the dedicated venue gateway
         env:
           EXCHANGE: ${{ inputs.exchange }}
-          ORDER_JSON: ${{ inputs.order_json }}
           LEVERAGE: ${{ inputs.leverage }}
           LEARNING_ACCESS_TOKEN: ${{ secrets.LEARNING_ACCESS_TOKEN }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

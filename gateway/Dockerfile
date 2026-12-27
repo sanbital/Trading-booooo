@@ -15,6 +15,7 @@ COPY scheduler-repository.mjs ./scheduler-repository.mjs
 COPY order-writer-fence.mjs ./order-writer-fence.mjs
 COPY surge-order-authority.mjs ./surge-order-authority.mjs
 COPY manual-order-authority.mjs ./manual-order-authority.mjs
+COPY manual-order-entry.mjs ./manual-order-entry.mjs
 COPY manual-order-budget.mjs ./manual-order-budget.mjs
 COPY futures-mode-evidence.mjs ./futures-mode-evidence.mjs
 COPY v17-stop-commands.mjs ./v17-stop-commands.mjs
