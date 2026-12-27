@@ -10,7 +10,10 @@ export function manualStop(order, dual) {
   return {
     symbol: order.market, clientAlgoId: order.identifier.replace(/^tb-manual-/, 'tb-msl-'),
     side: 'BUY', positionSide: dual ? 'SHORT' : 'BOTH',
-    algoType: 'CONDITIONAL', type: 'STOP_MARKET', closePosition: 'true',
+    // Binance rejects closePosition while flat. Bind the maximum exit
+    // quantity to this entry. Hedge mode uses BUY/SHORT to reduce.
+    algoType: 'CONDITIONAL', type: 'STOP_MARKET', quantity: order.quantity,
+    ...(dual ? {} : { reduceOnly: 'true' }),
     workingType: 'CONTRACT_PRICE', triggerPrice: order.stop_price, priceProtect: 'false',
   };
 }
@@ -20,7 +23,9 @@ export function verifyManualStop(row, stop) {
     row.side !== stop.side || row.positionSide !== stop.positionSide ||
     row.algoType !== stop.algoType || row.orderType !== stop.type ||
     row.algoStatus !== 'NEW' || row.workingType !== stop.workingType ||
-    String(row.closePosition) !== 'true' || String(row.priceProtect) !== 'false' ||
+    String(row.closePosition) !== 'false' || String(row.priceProtect) !== 'false' ||
+    Number(row.quantity) !== stop.quantity ||
+    (stop.positionSide === 'BOTH' && String(row.reduceOnly) !== 'true') ||
     Number(row.triggerPrice) !== stop.triggerPrice) fail('MANUAL_STOP_UNVERIFIED');
 }
 
