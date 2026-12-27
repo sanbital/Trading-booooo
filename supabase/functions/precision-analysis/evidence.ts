@@ -25,10 +25,18 @@ export async function publicFeed(key: string, s: string) {
     init.body = JSON.stringify({ rankType: 11, chainId: s, page: 1, size: 100 });
   } else if (key === "vesting" && /^[1-8]$/.test(s)) {
     if (s !== "1") url += "?page=" + s;
+  } else if (key === "gatefills" && /^[A-Z0-9]{1,20}_[0-9]{10}$/.test(s)) {
+    const [symbol, stamp] = s.split("_");
+    const end = Number(stamp);
+    if (Math.abs(Date.now() - end * 1000) > 25 * 3600000) throw Error("invalid time");
+    url = "https://api.gateio.ws/api/v4/futures/usdt/liq_orders?contract=" + symbol +
+      "_USDT&from=" + (end - 3600) + "&to=" + end + "&limit=100";
   } else if (key === "okliq" && /^[A-Z0-9]{1,20}$/.test(s)) {
     url =
       "https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&state=filled&instFamily=" +
       s + "-USDT&limit=100";
+  } else if (key === "community_page" && /^[a-z0-9-]{1,70}$/.test(s)) {
+    url = "https://coinmarketcap.com/currencies/" + s + "/";
   } else if (key === "coin" && /^[a-z0-9-]{1,70}$/.test(s)) {
     url = "https://api.coingecko.com/api/v3/coins/" + s +
       "?localization=false&tickers=false&market_data=false&community_data=true&developer_data=false";

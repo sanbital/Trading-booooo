@@ -98,3 +98,37 @@ class Evidence(unittest.TestCase):
         ]
         rate = basis_observation("ABC", now, perp, index, series)
         self.assertAlmostEqual(rate["basis"], -0.01)
+
+    def test_gate_requires_a_real_fill_and_correct_contract_and_hour(self):
+        from sources import forced_fills
+
+        row = dict(
+            time=4800,
+            contract="TEST_USDT",
+            order_size="-13",
+            left="4",
+            fill_price="1.1",
+        )
+        w = [(3600, 7200, [row])]
+        self.assertEqual(forced_fills(w, "TEST", 7200000)["longs"], 1)
+        with self.assertRaises(ValueError):
+            forced_fills(w, "OTHER", 7200000)
+        row["left"] = "13"
+        with self.assertRaises(ValueError):
+            forced_fills(w, "TEST", 7200000)
+        row.update(left="0", time=7200)
+        with self.assertRaises(ValueError):
+            forced_fills(w, "TEST", 7200000)
+
+    def test_watchlist_is_not_sentiment(self):
+        from sources import audience
+
+        at = "2026-12-27T11:00:00Z"
+        row = dict(
+            id="bitcoin", symbol="btc", last_updated=at, watchlist_portfolio_users=1830
+        )
+        value = audience(row, "BTC", stamp(at))
+        self.assertNotIn("vote_up_pct", value)
+        self.assertEqual(value["watchlist_users"], 1830)
+        with self.assertRaises(ValueError):
+            audience(row, "BTC", stamp(at) + 7 * HOUR)

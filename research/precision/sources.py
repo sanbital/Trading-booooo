@@ -31,6 +31,11 @@ def direct(key, arg=""):
     url = URL.get(key)
     if key == "vesting" and arg != "1":
         url += "?page=" + arg
+    if key == "gatefills":
+        if not re.fullmatch("[A-Z0-9]{1,20}_[0-9]{10}", arg):
+            raise ValueError("invalid_contract")
+        symbol, end = arg.split("_")
+        url = f"https://api.gateio.ws/api/v4/futures/usdt/liq_orders?contract={symbol}_USDT&from={int(end) - 3600}&to={end}&limit=100"
     if key == "okliq":
         url = (
             "https://www.okx.com/api/v5/public/liquidation-orders?instType=SWAP&state=filled&instFamily="
@@ -43,6 +48,10 @@ def direct(key, arg=""):
             + arg
             + "&order=market_cap_desc"
         )
+    if key == "community_page":
+        if not re.fullmatch("[a-z0-9-]{1,70}", arg):
+            raise ValueError("coin_id")
+        url = "https://coinmarketcap.com/currencies/" + arg + "/"
     if key == "coin":
         if not re.fullmatch("[a-z0-9-]{1,70}", arg):
             raise ValueError("coin_id")
@@ -186,6 +195,88 @@ def liquidations(d, s, at):
         latest=kst(max(int(x["ts"]) for x in rows)),
         peak_prices_by_contracts=bins.most_common(3),
         longs=sum(x["posSide"] == "long" for x in rows),
+    )
+
+
+def forced_fills(windows, s, at):
+    # Gate reports liquidation orders by UTC hour. Require a nonzero fill, never
+    # treat an empty book as evidence that liquidation risk is zero.
+    rows = []
+    bins = Counter()
+    for lo, hi, events in windows:
+        for row in events:
+            ts = int(row["time"])
+            if not (
+                lo <= ts < hi
+                and at - 24 * HOUR <= ts * 1000 <= at
+                and row["contract"] == s + "_USDT"
+            ):
+                continue
+            n = abs(float(row["order_size"])) - abs(float(row["left"]))
+            price = float(row["fill_price"])
+            if n <= 0 or price <= 0:
+                continue
+            step = 10 ** (int(np.floor(np.log10(price))) - 3)
+            bins[round(price / step) * step] += n
+            rows.append(row)
+    if not rows:
+        raise ValueError("no_forced_fills")
+    return dict(
+        scope="Gate USDT SWAP, recent observed liquidation fills only",
+        n=len(rows),
+        latest=kst(1000 * max(int(x["time"]) for x in rows)),
+        peak_prices_by_contracts=bins.most_common(3),
+        longs=sum(float(x["order_size"]) < 0 for x in rows),
+    )
+
+
+def audience(row, s, at):
+    if (
+        row["symbol"].upper() != s
+        or not -600000 <= at - stamp(row["last_updated"]) <= 6 * HOUR
+    ):
+        raise ValueError("stale_community")
+    up, down = (
+        row.get("sentiment_votes_up_percentage"),
+        row.get("sentiment_votes_down_percentage"),
+    )
+    if (
+        all(type(v) in (float, int) and 0 <= v <= 100 for v in [up, down])
+        and abs(up + down - 100) <= 0.2
+    ):
+        return dict(
+            id=row["id"],
+            vote_up_pct=up,
+            vote_down_pct=down,
+            updated=row["last_updated"],
+        )
+    count = row.get("watchlist_portfolio_users")
+    if type(count) == int and count > 0:
+        return dict(
+            id=row["id"],
+            watchlist_users=count,
+            updated=row["last_updated"],
+            scope="watchlist only, sentiment unavailable",
+        )
+    raise ValueError("missing_community")
+
+
+def watchlist_page(text, symbol, at):
+    data = json.loads(
+        re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', text, re.S)[1]
+    )
+    row = data["props"]["pageProps"]["detailRes"]["detail"]
+    if (
+        row["symbol"] != symbol
+        or int(row["watchCount"]) <= 0
+        or not -600000 <= at - stamp(row["latestUpdateTime"]) <= 6 * HOUR
+    ):
+        raise ValueError("unverified_watchlist")
+    return dict(
+        id=row["slug"],
+        watchlist_users=int(row["watchCount"]),
+        updated=row["latestUpdateTime"],
+        scope="watchlist only, sentiment unavailable",
     )
 
 
@@ -445,29 +536,34 @@ class Feeds:
 
                 def sentiment():
                     row = self.read("coin", name)
-                    up, down = (
-                        row["sentiment_votes_up_percentage"],
-                        row["sentiment_votes_down_percentage"],
-                    )
-                    if (
-                        row["symbol"].upper() != s
-                        or not -600000 <= at - stamp(row["last_updated"]) <= 6 * HOUR
-                        or abs(up + down - 100) > 0.2
-                    ):
-                        raise ValueError("stale_votes")
+                    value = audience(row, s, at)
                     self.put(
                         s,
                         "community",
-                        dict(
-                            id=name,
-                            vote_up_pct=up,
-                            vote_down_pct=down,
-                            updated=row["last_updated"],
-                        ),
-                        "CoinGecko community votes",
+                        value,
+                        "CoinGecko community votes"
+                        if "vote_up_pct" in value
+                        else "CoinGecko watchlist users",
                     )
 
                 attempt("community/" + s, sentiment)
+
+            need = [
+                (s, name)
+                for s, name in coins.items()
+                if name and "community" not in self.values.get(s, {})
+            ]
+            self.request([("community_page", name) for s, name in need])
+            for s, name in need:
+                attempt(
+                    "watchlist/" + s,
+                    lambda: self.put(
+                        s,
+                        "community",
+                        watchlist_page(self.raw["community_page", name], s, at),
+                        "CoinMarketCap watchlist users",
+                    ),
+                )
 
         attempt("community", community)
         for s in syms:
@@ -480,6 +576,36 @@ class Feeds:
                     "OKX observed SWAP liquidations, not predicted clusters",
                 ),
             )
+
+        def fallback(s):
+            # Use the most recent non-empty four-hour block, up to a day old.
+            for first in range(0, 24, 4):
+                ends = [at // 1000 - i * 3600 for i in range(first, first + 4)]
+                keys = [("gatefills", s + "_" + str(end)) for end in ends]
+                self.request(keys)
+                windows = [
+                    (end - 3600, end, self.read(*key))
+                    for end, key in zip(ends, keys)
+                    if key in self.raw
+                ]
+                if not windows:
+                    break
+                try:
+                    value = forced_fills(windows, s, at)
+                except ValueError:
+                    continue
+                self.put(
+                    s,
+                    "liquidations",
+                    value,
+                    "Gate forced fill prices, no forward heatmap",
+                )
+                return
+            raise ValueError("no_gate_fills")
+
+        for symbol in syms:
+            if "liquidations" not in self.values.get(symbol, {}):
+                attempt("gate/" + symbol, lambda: fallback(symbol))
 
         def groups():
             for s, values in sector(self.client, markets, syms, at).items():
