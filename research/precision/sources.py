@@ -545,4 +545,13 @@ def add_risk(c, client):
             kst(observed),
         ]
     if not portfolio["feasible"] or ratio <= 0:
-        c["errors"].append("증거금·주문 단위·동시 손실 검증 미달")
+        reasons = [
+            label
+            for key, label in [
+                ("budget_available", "가용 증거금 부족"),
+                ("valid_lots", "분할 주문 단위 미달"),
+                ("within_bracket", "레버리지 구간 초과"),
+            ]
+            if portfolio.get(key) is False
+        ]
+        c["errors"].extend(reasons or ["증거금·주문 단위·동시 손실 검증 미달"])

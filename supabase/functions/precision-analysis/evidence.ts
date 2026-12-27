@@ -109,6 +109,11 @@ export async function risk(scenario: Record<string, unknown>) {
     margin_fraction,
     stop_plus_existing_5pct_shock,
     estimated_buffer_fraction,
+    budget_available,
+    valid_lots,
+    within_bracket,
+    symbol_held,
+    symbol_pending,
     feasible,
   } = d.portfolio_risk;
   return {
@@ -125,6 +130,11 @@ export async function risk(scenario: Record<string, unknown>) {
       margin_fraction,
       stop_plus_existing_5pct_shock,
       estimated_buffer_fraction,
+      budget_available,
+      valid_lots,
+      within_bracket,
+      symbol_held,
+      symbol_pending,
       feasible,
     },
   };

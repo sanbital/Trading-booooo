@@ -56,10 +56,13 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
     account_permissions:manual && account.canTrade && !dual && leverage<=20,
     duplicate_check:unique,
     exit_support:manual && !dual && input.side==='SHORT' && ['LIMIT','STOP_MARKET','MARKET'].every(t=>types.includes(t)),
-    liquidation_buffer:buffer>0 && unique && !dual && exposure>0,
+    liquidation_buffer:buffer>0 && !dual && exposure>0,
     portfolio_risk:{basis:'configured_leverage',leverage,margin_mode:pos.isolated?'isolated':'cross',
       notional_per_equity:round(exposure/equity),margin_fraction:round(exposure/leverage/equity),
       stop_plus_existing_5pct_shock:round((stress+risk)/equity),estimated_buffer_fraction:round(buffer/equity),
+      budget_available:free>=exposure/leverage+exposure*.002, valid_lots:ok,
+      within_bracket:leverage<=bracket.initialLeverage, symbol_held:rows.some(p=>+p.positionAmt!==0),
+      symbol_pending:[...pending.orders,...pending.algos].some(r=>r.symbol===symbol),
       feasible:ok && free>=exposure/leverage+exposure*.002 && leverage<=bracket.initialLeverage && buffer>0},
     observed_at:Date.now()
   };

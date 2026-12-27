@@ -123,10 +123,43 @@ def candidates(markets, focus):
     return result
 
 
+def basis_observation(symbol, at, perp, index, series):
+    # Futures versus its constituent index is available even without a spot listing.
+    if not perp or abs(perp["ts"] - at) > 300000:
+        return None
+    pair = symbol + "USDT"
+    if (
+        index
+        and index.get("symbol") == pair
+        and 0 < float(index.get("indexPrice", 0))
+        and abs(int(index.get("time", 0)) - perp["ts"]) <= 300000
+    ):
+        return {
+            "basis": perp["price"] / float(index["indexPrice"]) - 1,
+            "basis_source": "Binance USD-M contract / constituent index",
+            "basis_kst": kst(index["time"]),
+        }
+    for row in reversed(series or []):
+        if (
+            row.get("pair") == pair
+            and row.get("contractType") == "PERPETUAL"
+            and 0 <= at - row["timestamp"] < 600000
+            and float(row["indexPrice"]) > 0
+            and float(row["futuresPrice"]) > 0
+        ):
+            return {
+                "basis": float(row["futuresPrice"]) / float(row["indexPrice"]) - 1,
+                "basis_source": "Binance 5m perpetual basis",
+                "basis_kst": kst(row["timestamp"]),
+            }
+    return None
+
+
 def flow(client, v, s, ref, at, perp):
     keys = [
         "depth" if v == "b" else "book",
-        "spot",
+        "perpindex",
+        "basis5m",
         "oi",
         "ratio",
         "top",
@@ -177,9 +210,17 @@ def flow(client, v, s, ref, at, perp):
             "oi_change": m["oi"] / float(z["oi"][-25]["sumOpenInterest"]) - 1,
             "price_change": ref.get("change"),
         }
-    if z["spot"] and perp and abs(perp["ts"] - at) < 300000:
-        # Cross-market reference for KRW candidates uses both prices in USDT.
-        m["basis"] = perp["price"] / float(z["spot"]["price"]) - 1
+    basis = basis_observation(s, at, perp, z["perpindex"], z["basis5m"])
+    if basis:
+        m.update(basis)
+    elif perp and abs(perp["ts"] - at) < 300000:
+        spot = client.data([["spot", s]])[0]
+        if spot and spot.get("symbol") == s + "USDT" and float(spot["price"]) > 0:
+            m.update(
+                basis=perp["price"] / float(spot["price"]) - 1,
+                basis_source="Binance USDT spot fallback",
+                basis_kst=kst(perp["ts"]),
+            )
     if z["taker"] and "taker_ratio" in m:
         m["cvd"] = sum(
             float(r["buyVol"]) - float(r["sellVol"]) for r in z["taker"][-24:]
