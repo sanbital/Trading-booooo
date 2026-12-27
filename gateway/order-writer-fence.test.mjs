@@ -75,3 +75,17 @@ test('mandatory writer preserves existing reduce-only SHORT close BUY and denies
  assert.equal(executed,1);assert.equal(released,1);
  await assert.rejects(gate.run({exchange:'binance_futures',action:'create_order',order:{side:'BUY',position_effect:'OPEN'}},async()=>{executed++;}),/FINAL_BUY_WRITER_REQUIRED/);assert.equal(executed,1);
 });
+
+test('manual entry keeps the writer lease and uses only the manual DB authority',async()=>{
+  let endpoint='',acquired=0,released=0;
+  const auth=createGatewayAuthorizer({url:'https://example.invalid',key:'fixture-only',
+    fetchImpl:async(url)=>{endpoint=url;return {ok:true,json:async()=>({allowed:true})};}});
+  const gate=createOrderWriterFence({required:true,authorize:auth,
+    acquireLegacy:async()=>{acquired++;return {envelope:command.writer,release:async()=>released++};}});
+  await gate.run({exchange:'binance_futures',action:'create_order',manual_order:true,
+    order:{side:'BUY',position_effect:'OPEN'}},async()=>{
+    await beforeExchangeMutation({required:true,venue:'binance_futures',method:'POST',path:'/fapi/v1/order'});
+  });
+  assert.equal(acquired,1);assert.equal(released,1);
+  assert.match(endpoint,/\/rpc\/manual_gateway_authorize$/);
+});

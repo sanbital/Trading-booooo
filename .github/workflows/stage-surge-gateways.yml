@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           node gateway/stage-engine.mjs
           node --check gateway/server.mjs
-          node --test gateway/*surge*.test.mjs supabase/functions/surge-trader/*.test.mjs
+          node --test gateway/*surge*.test.mjs gateway/manual-order*.test.mjs gateway/order-writer-fence.test.mjs supabase/functions/surge-trader/*.test.mjs
           docker build --build-arg RELEASE_COMMIT="$GITHUB_SHA" -t surge-gateway-stage gateway
           docker run -d --name surge-gate-boot -p 127.0.0.1:8099:8080 \
             -e SURGE_GATEWAY_WRITE_ENABLED=false surge-gateway-stage >/dev/null
@@ -57,7 +57,7 @@ jobs:
             sleep 1
           done
           jq -e --arg commit "$GITHUB_SHA" '
-            .ok == true and .deployment_commit == $commit and .build == "2026-12-13-joint-surge-v1" and
+            .ok == true and .deployment_commit == $commit and .build == "2026-12-27-manual-only-v1" and
             .scheduler_enabled == false and .external_scheduler.enabled == false and
             .surge_order_gateway.strategy == "JOINT_SURGE_V1" and
             .surge_order_gateway.build_sha == $commit and .surge_order_gateway.enabled == false
@@ -131,8 +131,8 @@ jobs:
             if (!response.ok) throw new Error(`GATEWAY_READ_HTTP_${response.status}`);
             return response.json();
           };
-          async function read(action) {
-            const body = JSON.stringify({ exchange, action });
+          async function read(action, extra = {}) {
+            const body = JSON.stringify({ exchange, action, ...extra });
             const timestamp = String(Date.now());
             const nonce = randomUUID();
             const signature = createHmac("sha256", secret).update([timestamp, nonce, body].join("\n")).digest("hex");
@@ -147,11 +147,13 @@ jobs:
             const health = await request("/health");
             const surge = health?.surge_order_gateway;
             if (health?.ok !== true || health.deployment_commit !== expectedCommit
-                || health.build !== "2026-12-13-joint-surge-v1"
+                || health.build !== "2026-12-27-manual-only-v1"
                 || health.scheduler_enabled !== false || health.external_scheduler?.enabled !== false
                 || health.keys_configured?.[exchange] !== true || surge?.strategy !== "JOINT_SURGE_V1"
-                || surge.build_sha !== expectedCommit || surge.enabled !== true
-                || surge.authorization_configured !== true) {
+                || surge.build_sha !== expectedCommit || surge.enabled !== false
+                || surge.authorization_configured !== true
+                || health.manual_order_gateway?.enabled !== true
+                || health.manual_order_gateway?.max_margin_fraction_per_symbol !== 0.4) {
               throw new Error("LIVE_PAUSED_BUILD_NOT_VERIFIED");
             }
             const futures = exchange === "binance_futures";
@@ -168,9 +170,13 @@ jobs:
                 : !Array.isArray(open) || open.length >= 100) {
               throw new Error("OPEN_ORDER_EVIDENCE_INCOMPLETE");
             }
-            console.log(`${exchange}: reviewed build, strategy authorization, signed portfolio and open orders verified while paused.`);
+            const nativeTest = await read("surge_order_test", { strategy: "JOINT_SURGE_V1" });
+            if (nativeTest?.tested !== true || nativeTest?.submitted !== false || nativeTest?.venue !== exchange) {
+              throw new Error("NATIVE_ORDER_PERMISSION_UNVERIFIED");
+            }
+            console.log(`${exchange}: manual gateway, signed account reads and native order permission test verified while automation is paused.`);
           } catch (error) {
-            const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|GATEWAY_READ_(HTTP_[0-9]{3}|UNVERIFIED))$/.test(error.message)
+            const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|NATIVE_ORDER_PERMISSION_UNVERIFIED|GATEWAY_READ_(HTTP_[0-9]{3}|UNVERIFIED))$/.test(error.message)
               ? error.message : "GATEWAY_READ_FAILED";
             console.error(`${exchange}: ${message}`);
             process.exitCode = 1;
@@ -181,6 +187,10 @@ jobs:
           stage_app() {
             local app="$1" config="$2" exchange="$3" before after secret_names
             check_paused
+            local manual_secret
+            manual_secret="$(node ops/manual-secret.mjs)"
+            echo "::add-mask::$manual_secret"
+            flyctl secrets set --stage --app "$app" "MANUAL_ORDER_SECRET=$manual_secret"
             before="$(flyctl ips list --app "$app" | awk 'tolower($0) ~ /egress/ {print $2, $3, $4}' | sort)"
             test -n "$before"
             secret_names="$(flyctl secrets list --app "$app" --json)"
@@ -191,7 +201,7 @@ jobs:
             (
               cd gateway
               flyctl deploy . --remote-only --ha=false --strategy rolling --app "$app" --config "$config" \
-                --build-arg RELEASE_COMMIT="$GITHUB_SHA" --env SURGE_GATEWAY_WRITE_ENABLED=true \
+                --build-arg RELEASE_COMMIT="$GITHUB_SHA" --env SURGE_GATEWAY_WRITE_ENABLED=false \
                 --env SCHEDULER_ENABLED=false --env V17_SHADOW_ENABLED=false
             )
             after="$(flyctl ips list --app "$app" | awk 'tolower($0) ~ /egress/ {print $2, $3, $4}' | sort)"

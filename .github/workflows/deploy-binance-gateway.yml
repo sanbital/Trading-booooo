@@ -136,10 +136,13 @@ jobs:
           FLY_BINANCE_APP_NAME: ${{ secrets.FLY_BINANCE_APP_NAME }}
           SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
           LEARNING_ACCESS_TOKEN: ${{ secrets.LEARNING_ACCESS_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           BINANCE_API_KEY: ${{ secrets.BINANCE_API_KEY }}
           BINANCE_SECRET_KEY: ${{ secrets.BINANCE_SECRET_KEY }}
         run: |
           gateway_secret="$(printf 'gateway:%s' "$LEARNING_ACCESS_TOKEN" | sha256sum | awk '{print $1}')"
+          manual_secret="$(node ops/manual-secret.mjs)"
+          echo "::add-mask::$manual_secret"
           autotrade_token="$(printf 'autotrade:%s' "$LEARNING_ACCESS_TOKEN" | sha256sum | awk '{print $1}')"
           # --stage writes the secrets without restarting the machine. Restarting here
           # would boot the CURRENT image and wait for its health check, so whenever that
@@ -148,6 +151,8 @@ jobs:
           # staged values are applied by the flyctl deploy in the next step.
           flyctl secrets set --stage -a "${FLY_BINANCE_APP_NAME}" \
             "GATEWAY_SHARED_SECRET=${gateway_secret}" \
+            "MANUAL_ORDER_SECRET=${manual_secret}" \
+            "SURGE_GATEWAY_WRITE_ENABLED=false" \
             "SUPABASE_URL=https://${SUPABASE_PROJECT_REF}.supabase.co" \
             "AUTOTRADE_ACCESS_TOKEN=${autotrade_token}" \
             "SCHEDULER_ENABLED=false" \
