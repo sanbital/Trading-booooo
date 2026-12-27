@@ -1676,7 +1676,8 @@ async function manualEntryEvidence(command, dual, info) {
       return { ...snapshot, portfolio };
     },
     arm: async (stop, observation) => (await futuresRequest('POST', '/fapi/v1/algoOrder',
-      { ...stop, triggerPrice: formatStep(stop.triggerPrice, info.price_tick) }, {
+      { ...stop, quantity: formatStep(stop.quantity, info.quantity_step),
+        triggerPrice: formatStep(stop.triggerPrice, info.price_tick) }, {
         timeoutMs: 5000, beforeSend: () => futuresAccountStream.assertSubmission(observation),
       })).data,
     disarm: async clientAlgoId => (await futuresRequest('DELETE', '/fapi/v1/algoOrder',

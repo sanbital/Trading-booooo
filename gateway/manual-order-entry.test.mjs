@@ -24,7 +24,7 @@ function fixture(dual = false) {
       stream.assertSubmission(evidence);
       const done = stream.beginMutation();
       state.stop = params;
-      state.algos.push({ ...params, orderType: params.type, algoStatus: 'NEW', algoId: 42 });
+      state.algos.push({ ...params, closePosition: false, orderType: params.type, algoStatus: 'NEW', algoId: 42 });
       done();
       return state.algos[0];
     },
@@ -47,8 +47,9 @@ test('final observation follows account mutations and preserves stale-read rejec
     stream.beginMutation()();
     const { observation } = await prepareManualEntry(command, api);
     assert.equal(state.stop.side, 'BUY');
-    assert.equal(state.stop.closePosition, 'true');
-    assert.equal(state.stop.quantity, undefined);
+    assert.equal(state.stop.closePosition, undefined);
+    assert.equal(state.stop.reduceOnly, dual ? undefined : 'true');
+    assert.equal(state.stop.quantity, order.quantity);
     assert.equal(state.stop.positionSide, dual ? 'SHORT' : 'BOTH');
     assert.equal(state.stop.triggerPrice, order.stop_price);
     assert.throws(() => stream.assertSubmission(initial.observation));
@@ -61,7 +62,9 @@ test('final observation follows account mutations and preserves stale-read rejec
 test('no entry with bad stop, extra orders, or changed margin and only own stop cleaned', async () => {
   for (const change of [
     s => { s.algos[0].triggerPrice = 400; },
-    s => { s.algos[0].closePosition = 'false'; },
+    s => { s.algos[0].closePosition = 'true'; },
+    s => { s.algos[0].reduceOnly = false; },
+    s => { s.algos[0].quantity = 1; },
     s => { s.algos.push({ symbol: order.market }); },
     s => { s.portfolio = { ...portfolio, available_quote: 30 }; },
   ]) {
