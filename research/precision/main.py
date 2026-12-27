@@ -276,13 +276,14 @@ def render(report):
 if __name__ == "__main__":
     client = Client()
     now = int(time.time() * 1000)
+    maximum = 7 if os.getenv("FUTURES_ONLY") == "true" else 5
     focus = list(
         dict.fromkeys(
             s
             for s in os.getenv("FOCUS", "").upper().split(",")
             if re.fullmatch("[A-Z0-9]{1,20}", s)
         )
-    )[:5]
+    )[:maximum]
     try:
         report = run(client, now, focus)
     except Exception as e:
