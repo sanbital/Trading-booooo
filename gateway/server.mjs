@@ -1,3 +1,4 @@
+import { profitParams } from './manual-order-profit.mjs';
 import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
@@ -2648,6 +2649,32 @@ async function claimManualOrder(command) {
   if (claimed !== true) throw Object.assign(Error('MANUAL_CLAIM_REFUSED'), { status: 409 });
 }
 
+async function manualProfitOrder(command) {
+  const { order } = command;
+  const [info, dual] = await Promise.all([
+    binanceFuturesExchangeInfo(order.market), futuresPositionSideDual(),
+  ]);
+  if (dual || !FUTURES_STREAM_READS || order.quantity < info.min_quantity ||
+      order.quantity > info.max_quantity) throw Error('MANUAL_TP_MODE_OR_LOT_INVALID');
+  const params = profitParams(order, formatStep(order.price, info.price_tick),
+    formatStep(order.quantity, info.quantity_step));
+  const snapshot = await streamReadOrRecovery();
+  const { account, orders, algos, observation } = snapshot;
+  const portfolio = buildFuturesPortfolio(account, {});
+  portfolio.positions_complete = account.positions.every(p => p.symbol &&
+    p.positionAmt != null && String(p.positionAmt).trim() && Number.isFinite(Number(p.positionAmt)));
+  assertManualSymbolBudget(command, portfolio, { complete: true, orders, algos });
+  const { data } = await futuresRequest('POST', '/fapi/v1/algoOrder', params, {
+    timeoutMs: 5000, beforeSend: () => futuresAccountStream.assertSubmission(observation),
+  });
+  if (data?.clientAlgoId !== params.clientAlgoId || data.symbol !== params.symbol || !data.algoId ||
+      data.algoStatus !== 'NEW' || data.side !== 'BUY' || data.orderType !== params.type ||
+      String(data.reduceOnly) !== 'true' || Number(data.quantity) !== order.quantity ||
+      Number(data.triggerPrice) !== order.price || Number(data.price) !== order.price)
+    throw Object.assign(Error('MANUAL_TP_ACK_UNCONFIRMED'), { code: 'MANUAL_TP_ACK_UNCONFIRMED' });
+  return { order: { status: 'OPEN' } };
+}
+
 async function manualCreateOrder(command) {
   const futures = command.exchange === 'binance_futures';
   const [portfolio, pending] = await Promise.all([
@@ -2655,6 +2682,7 @@ async function manualCreateOrder(command) {
     futures ? openOrderEvidence(true) : openOrders('upbit', command.order.market),
   ]);
   assertManualSymbolBudget(command, portfolio, pending);
+  if (command.order.type === 'TAKE_PROFIT') return manualProfitOrder(command);
   return futures
     ? binanceFuturesCreateOrder(command.order, command.order.stop_price ? 0 : 2500, command.leverage,
       null, command.order.position_effect === 'OPEN' ? command : null)

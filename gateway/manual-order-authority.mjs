@@ -1,3 +1,4 @@
+import { assertProfitIntent } from './manual-order-profit.mjs';
 import crypto from 'node:crypto';
 
 const keys = new Set(['exchange', 'action', 'manual_order', 'engine_version', 'order', 'leverage']);
@@ -15,7 +16,9 @@ export function isManualOrder(command) {
 export function assertManualOrder(command) {
   if (!ownKeys(command, keys) || command.manual_order !== true || command.action !== 'create_order' ||
     !['upbit', 'binance_futures'].includes(command.exchange) ||
-    !ownKeys(command.order, orderKeys)) refuse('MANUAL_ORDER_SHAPE_INVALID');
+    !command.order || typeof command.order !== 'object') refuse('MANUAL_ORDER_SHAPE_INVALID');
+  if (command.order.type === 'TAKE_PROFIT') return assertProfitIntent(command);
+  if (!ownKeys(command.order, orderKeys)) refuse('MANUAL_ORDER_SHAPE_INVALID');
   const order = command.order;
   const futures = command.exchange === 'binance_futures';
   const symbol = futures ? /^[A-Z0-9]{1,24}USDT$/ : /^KRW-[A-Z0-9]{1,24}$/;

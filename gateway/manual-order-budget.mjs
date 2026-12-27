@@ -1,3 +1,4 @@
+import { assertProfitCapacity } from './manual-order-profit.mjs';
 export const MANUAL_MARGIN_FRACTION = 0.40;
 
 const refuse = code => { throw Object.assign(new Error(code), { code, status: 409,
@@ -25,6 +26,7 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
     !portfolio.prices || !Array.isArray(portfolio.unpriced_assets)) {
     refuse('MANUAL_PENDING_UNVERIFIED');
   }
+  if (order.type === 'TAKE_PROFIT') return assertProfitCapacity(command, portfolio, pending);
   const pendingRows = futures ? [...pending.orders, ...pending.algos] : pending;
   if (pendingRows.some(row => String(row.market ?? row.symbol ?? '').toUpperCase() === order.market)) {
     refuse('MANUAL_SYMBOL_PENDING_ORDER');
