@@ -132,3 +132,34 @@ class Evidence(unittest.TestCase):
         self.assertEqual(value["watchlist_users"], 1830)
         with self.assertRaises(ValueError):
             audience(row, "BTC", stamp(at) + 7 * HOUR)
+
+    def test_malformed_success_response_uses_second_transport(self):
+        from unittest.mock import patch
+        from sources import Feeds
+
+        class Mirror:
+            def data(self, queries):
+                return [
+                    {
+                        "body": '{"updated":"2026-12-27T11:00:00Z","events":[{"date":"2026-12-29","symbol":"A","amount":30}]}'
+                    }
+                ]
+
+        feeds = Feeds(Mirror(), stamp("2026-12-27T11:10:00Z"))
+        with patch("sources.direct", return_value="<html>retry later</html>"):
+            feeds.request([("events", "")])
+        self.assertEqual(feeds.read("events")["events"][0]["amount"], 30)
+
+    def test_bad_optional_feed_kept_out_of_calendar(self):
+        from unittest.mock import patch
+        from sources import Feeds
+
+        class Mirror:
+            def data(self, queries):
+                return [{"body": "<html>not json</html>"}]
+
+        feeds = Feeds(Mirror(), stamp("2026-12-27T11:10:00Z"))
+        with patch("sources.direct", return_value="bad"):
+            feeds.request([("events", "")])
+        self.assertNotIn(("events", ""), feeds.raw)
+        self.assertTrue(feeds.errors)
