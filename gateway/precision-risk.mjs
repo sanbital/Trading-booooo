@@ -55,7 +55,7 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
   return {
     account_permissions:manual && account.canTrade && !dual && leverage<=20,
     duplicate_check:unique,
-    exit_support:manual && !dual && input.side==='SHORT' && ['LIMIT','STOP_MARKET','MARKET'].every(t=>types.includes(t)),
+    exit_support:manual && !dual && ['LIMIT','STOP_MARKET','MARKET','TAKE_PROFIT'].every(t=>types.includes(t)),
     liquidation_buffer:buffer>0 && !dual && exposure>0,
     portfolio_risk:{basis:'configured_leverage',leverage,margin_mode:pos.isolated?'isolated':'cross',
       notional_per_equity:round(exposure/equity),margin_fraction:round(exposure/leverage/equity),
