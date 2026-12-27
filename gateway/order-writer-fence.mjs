@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 const mutationContext=new AsyncLocalStorage();
-const READ_ACTIONS = new Set(['portfolio','accounts','p10_portfolio','v18_open_orders',
+const READ_ACTIONS = new Set(['precision_risk','portfolio','accounts','p10_portfolio','v18_open_orders',
   'v18_entry_never_placed_proof','futures_position_mode','quote','p10_quotes','symbol_info',
   'order_test','get_order','open_orders','fees','trade_history','order_history',
   'v17_stop_fill','v17_query_stop','v17_protection_capabilities','v17_shadow_positions','v17_shadow_status']);

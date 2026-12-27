@@ -1,0 +1,77 @@
+import unittest
+from sources import liquidations, calendar, stamp, quote, aggressive, add_risk, HOUR
+import pandas as pd
+
+
+class Evidence(unittest.TestCase):
+    def test_weekend_last_close_and_stale(self):
+        t = stamp("2026-12-27T11:00:00Z")
+        data = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {
+                            "symbol": "NQ=F",
+                            "regularMarketTime": (t - 70 * HOUR) / 1000,
+                            "regularMarketPrice": 100,
+                        }
+                    }
+                ]
+            }
+        }
+        self.assertEqual(quote(data, "NQ=F", t)["session"], "weekend_last_close")
+        with self.assertRaises(ValueError):
+            quote(data, "NQ=F", t + 24 * HOUR)
+
+    def test_calendars_need_coverage(self):
+        t = stamp("2026-12-27T11:00:00Z")
+        event = lambda n: {
+            "country": "USD",
+            "date": f"2026-12-{n}T16:00:00Z",
+            "title": "FOMC",
+            "impact": "High",
+        }
+        with self.assertRaises(ValueError):
+            calendar([event(27)], t)
+        self.assertEqual(calendar([event(27), event(28)], t)[1]["scheduled"], 1)
+
+    def test_only_matching_forced_prints(self):
+        at = 100 * HOUR
+        resp = {
+            "code": "0",
+            "data": [
+                {
+                    "instId": "BTC-USDT-SWAP",
+                    "details": [
+                        {"ts": at - 1000, "bkPx": "123", "sz": "1", "posSide": "long"}
+                    ],
+                }
+            ],
+        }
+        self.assertEqual(liquidations(resp, "BTC", at)["n"], 1)
+        for token, ts in [("BTC", at + 25 * HOUR), ("ETH", at)]:
+            with self.assertRaises(ValueError):
+                liquidations(resp, token, ts)
+
+    def test_historical_trade_sides_at_matching_close_only(self):
+        d = pd.DataFrame(dict(v=[4, 8, 6], buy=[1, 5, 10]))
+        self.assertEqual(aggressive(d, [0, 1])["net_buy_base"], [-2, 2])
+        with self.assertRaises(ValueError):
+            aggressive(d, [2])
+
+    def test_risk_no_implicit_permission(self):
+        class Client:
+            errors = {}
+
+            def post(self, **kw):
+                assert kw["op"] == "risk"
+                return {"error": "gateway_503"}
+
+        c = {
+            "market": "b:BTC",
+            "metrics": {},
+            "replay": {"ev": 1},
+            "plan": dict(entry=1, stop=2, side="SHORT", targets=[0.9, 0.8, 0.7]),
+        }
+        add_risk(c, Client())
+        self.assertNotIn("account_permissions", c["metrics"])

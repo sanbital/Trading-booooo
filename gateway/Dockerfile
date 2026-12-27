@@ -3,6 +3,7 @@ WORKDIR /app
 COPY package.json ./package.json
 COPY package-lock.json ./package-lock.json
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit
+COPY precision-risk.mjs ./precision-risk.mjs
 COPY server.mjs ./server.mjs
 COPY venue-read-cache.mjs ./venue-read-cache.mjs
 COPY futures-account-stream.mjs ./futures-account-stream.mjs
