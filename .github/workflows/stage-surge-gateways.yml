@@ -178,17 +178,18 @@ jobs:
               throw new Error("OPEN_ORDER_EVIDENCE_INCOMPLETE");
             }
             let nativeTest;
+            let insufficientKrw = false;
             try {
               nativeTest = await read("surge_order_test", { strategy: "JOINT_SURGE_V1" });
             } catch (error) {
               if (exchange !== "upbit" || error.message !== "GATEWAY_READ_HTTP_400_INSUFFICIENT_FUNDS_BID") throw error;
               console.log("upbit: signed order test reached the venue, but the account lacks KRW for its minimum buy; manual buys remain balance-dependent.");
-              return;
+              insufficientKrw = true;
             }
-            if (nativeTest?.tested !== true || nativeTest?.submitted !== false || nativeTest?.venue !== exchange) {
+            if (!insufficientKrw && (nativeTest?.tested !== true || nativeTest?.submitted !== false || nativeTest?.venue !== exchange)) {
               throw new Error("NATIVE_ORDER_PERMISSION_UNVERIFIED");
             }
-            console.log(`${exchange}: manual gateway, signed account reads and native order permission test verified while automation is paused.`);
+            if (!insufficientKrw) console.log(`${exchange}: manual gateway, signed account reads and native order permission test verified while automation is paused.`);
           } catch (error) {
             const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|NATIVE_ORDER_PERMISSION_UNVERIFIED|GATEWAY_READ_(HTTP_[0-9]{3}_[A-Z0-9_]+|UNVERIFIED))$/.test(error.message)
               ? error.message : "GATEWAY_READ_FAILED";
