@@ -24,7 +24,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install numerical packages
-        run: python3 -m pip install --only-binary=:all: numpy==2.2.6 pandas==2.2.3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/precision-venv"
+          echo "$RUNNER_TEMP/precision-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/precision-venv/bin/python3" -m pip install --only-binary=:all: numpy==2.2.6 pandas==2.2.3
       - name: Test gates and replay
         working-directory: research/precision
         run: python3 -m unittest -v
