@@ -344,6 +344,36 @@ def sector(client, markets, symbols, at):
     return out
 
 
+def checked_body(pair, body, at):
+    # Some providers return an HTML notice with status 200. Treat the content
+    # as unavailable and use the other transport before selecting a metric.
+    k, arg = pair
+    if k == "wire":
+        headlines(body, at)
+    elif k == "vesting":
+        unlock_page(body, int(arg), at)
+    elif k == "community_page":
+        if "__NEXT_DATA__" not in body:
+            raise ValueError("no_details")
+    else:
+        obj = json.loads(body)
+        if k == "events":
+            if (
+                not -600000 <= at - stamp(obj["updated"]) < 36 * HOUR
+                or not obj["events"]
+            ):
+                raise ValueError("old_events")
+            for r in obj["events"]:
+                stamp(r["date"] + "T00:00:00Z")
+                if not r["symbol"] or not isinstance(r["amount"], (int, float)):
+                    raise ValueError("malformed_event")
+        if k == "ids" and (not isinstance(obj, list) or not obj):
+            raise ValueError("no_ids")
+        if k == "coin" and not obj.get("id"):
+            raise ValueError("no_details")
+    return body
+
+
 class Feeds:
     def __init__(self, client, at):
         self.client, self.at = client, at
@@ -355,7 +385,7 @@ class Feeds:
     def request(self, pairs):
         def get(pair):
             try:
-                return direct(*pair)
+                return checked_body(pair, direct(*pair), self.at)
             except Exception:
                 return None
 
@@ -366,10 +396,19 @@ class Feeds:
         missing = [q for q in pairs if q not in self.raw]
         if missing:
             for q, v in zip(missing, self.client.data([["feed", *p] for p in missing])):
-                if v and v.get("body"):
-                    self.raw[q] = v["body"]
-                else:
-                    self.errors["/".join(q)] = "source_unavailable"
+                try:
+                    self.raw[q] = checked_body(q, v["body"], self.at)
+                except Exception as ex:
+                    self.errors["/".join(q)] = (
+                        type(ex).__name__ if v else "source_unavailable"
+                    )
+                    if q[0] == "vesting":
+                        # Retry this page individually. The supplemental calendar
+                        # must never clear the primary coverage requirement.
+                        try:
+                            self.raw[q] = checked_body(q, direct(*q), self.at)
+                        except Exception:
+                            pass
 
     def read(self, k, a=""):
         return json.loads(self.raw[k, a])
@@ -491,8 +530,10 @@ class Feeds:
                     dict(
                         calendar_hours=48,
                         listed=hits or "no listed match in calendar window",
+                        supplementary_available=bool(extra),
                         supplementary_count=len(other),
-                        supplementary_events=other or "none reported",
+                        supplementary_events=other
+                        or ("none reported" if extra else "supplement unavailable"),
                         scanned=len(combined),
                     ),
                     "CoinMarketCap unlock calendar"
