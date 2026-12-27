@@ -1,3 +1,4 @@
+import { assertCancel, cancelShortGroup } from "./manual-order-cancel.mjs";
 import { validateScenario, futuresScenario, spotScenario } from "./precision-risk.mjs";
 import { profitParams } from './manual-order-profit.mjs';
 import { prepareManualEntry } from './manual-order-entry.mjs';
@@ -2631,12 +2632,13 @@ function assertReadOnlyAction(command) {
 }
 
 async function claimManualOrder(command) {
+  const cancel = command.action === 'cancel_order';
   if (!writerDatabase.url || !writerDatabase.key) {
     throw Object.assign(Error('MANUAL_DATABASE_UNAVAILABLE'), { status: 503 });
   }
   let response;
   try {
-    response = await fetch(`${writerDatabase.url}/rest/v1/rpc/manual_order_claim`, {
+    response = await fetch(`${writerDatabase.url}/rest/v1/rpc/${cancel?'manual_cancel_claim':'manual_order_claim'}`, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
       headers: { 'content-type': 'application/json', apikey: writerDatabase.key,
         Authorization: `Bearer ${writerDatabase.key}` },
@@ -2647,6 +2649,7 @@ async function claimManualOrder(command) {
   }
   if (!response.ok) throw Object.assign(Error('MANUAL_CLAIM_UNAVAILABLE'), { status: 503 });
   const claimed = await response.json();
+  if (cancel && claimed?.entry && Array.isArray(claimed.profits)) return claimed;
   if (claimed !== true) throw Object.assign(Error('MANUAL_CLAIM_REFUSED'), { status: 409 });
 }
 
@@ -3144,11 +3147,19 @@ export function createServer() {
           rawBody: raw,
           signature: req.headers["x-manual-signature"],
         });
-        assertManualOrder(command);
+        const cancel = command.action === 'cancel_order';
+        if (cancel) assertCancel(command);
+        else assertManualOrder(command);
         assertOrderEngineVersion(command);
-        await claimManualOrder(command);
+        const claim=await claimManualOrder(command);
         result = await orderWriterFence.run(command, () => withOrderTiming(() =>
-          manualCreateOrder(command)
+          cancel ? cancelShortGroup(command,claim,{
+            request: async (method,path,params)=>(await futuresRequest(method,path,params,{timeoutMs:5000,retryTimestamp:false})).data,
+            read: async ()=>{
+              const [positions,pending]=await Promise.all([readFuturesAccountRest(),readFuturesOpenOrdersRest()]);
+              return {account:positions.account,...pending};
+            },
+          }) : manualCreateOrder(command)
         ));
       } else {
         assertReadOnlyAction(command);

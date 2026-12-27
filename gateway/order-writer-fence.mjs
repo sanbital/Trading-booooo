@@ -86,7 +86,7 @@ export function createGatewayAuthorizer({url,key,fetchImpl=fetch,timeoutMs=2500}
     if (!url || !key) throw refusal('WRITER_DB_CREDENTIALS_MISSING');
     let response;
     try{
-      response=await fetchImpl(`${url}/rest/v1/rpc/${command.manual_order===true?'manual_gateway_authorize':'v17_gateway_authorize_evidence'}`,{
+      response=await fetchImpl(`${url}/rest/v1/rpc/${command.manual_order===true?(command.action==='cancel_order'?'manual_cancel_authorize':'manual_gateway_authorize'):'v17_gateway_authorize_evidence'}`,{
         method:'POST',signal:AbortSignal.timeout(timeoutMs),
         headers:{'content-type':'application/json',apikey:key,Authorization:`Bearer ${key}`},
         body:JSON.stringify({p_key:envelope.execution_key,p_account:envelope.account_key,
