@@ -128,7 +128,10 @@ jobs:
             const response = await fetch(`${origin}${path}`, {
               redirect: "error", signal: AbortSignal.timeout(10_000), ...options,
             });
-            if (!response.ok) throw new Error(`GATEWAY_READ_HTTP_${response.status}`);
+            if (!response.ok) {
+              const error = await response.json().catch(() => ({}));
+              throw new Error(`GATEWAY_READ_HTTP_${response.status}_${String(error.code || 'UNKNOWN').replace(/[^A-Z0-9_]/g, '')}`);
+            }
             return response.json();
           };
           async function read(action, extra = {}) {
@@ -136,10 +139,14 @@ jobs:
             const timestamp = String(Date.now());
             const nonce = randomUUID();
             const signature = createHmac("sha256", secret).update([timestamp, nonce, body].join("\n")).digest("hex");
-            const payload = await request("/v1/command", { method: "POST", body, headers: {
+            let payload;
+            try { payload = await request("/v1/command", { method: "POST", body, headers: {
               "content-type": "application/json", "x-gateway-ts": timestamp,
               "x-gateway-nonce": nonce, "x-gateway-signature": signature,
-            } });
+            } }); } catch (error) {
+              console.error(`${exchange}: ${action}: ${error.message}`);
+              throw error;
+            }
             if (payload?.ok !== true) throw new Error("GATEWAY_READ_UNVERIFIED");
             return payload.result;
           }
@@ -176,7 +183,7 @@ jobs:
             }
             console.log(`${exchange}: manual gateway, signed account reads and native order permission test verified while automation is paused.`);
           } catch (error) {
-            const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|NATIVE_ORDER_PERMISSION_UNVERIFIED|GATEWAY_READ_(HTTP_[0-9]{3}|UNVERIFIED))$/.test(error.message)
+            const message = /^(LIVE_PAUSED_BUILD_NOT_VERIFIED|PORTFOLIO_EVIDENCE_INCOMPLETE|OPEN_ORDER_EVIDENCE_INCOMPLETE|NATIVE_ORDER_PERMISSION_UNVERIFIED|GATEWAY_READ_(HTTP_[0-9]{3}_[A-Z0-9_]+|UNVERIFIED))$/.test(error.message)
               ? error.message : "GATEWAY_READ_FAILED";
             console.error(`${exchange}: ${message}`);
             process.exitCode = 1;
