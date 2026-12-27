@@ -5,7 +5,7 @@ import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
 import { assertManualOrder, assertManualSignature, isManualOrder } from "./manual-order-authority.mjs";
-import { assertManualSymbolBudget, MANUAL_MARGIN_FRACTION } from "./manual-order-budget.mjs";
+import { assertManualSymbolBudget, MANUAL_MARGIN_FRACTION, matchesSingleEntry } from "./manual-order-budget.mjs";
 import {createVenueReadCache} from './venue-read-cache.mjs';
 import {startAccountStream,conservativeStreamAccount} from './futures-account-stream.mjs';
 import {startExecutionStreams} from './futures-market-stream.mjs';
@@ -1704,6 +1704,13 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
   );
   // Leverage is a property of the symbol, not of the order, so it must be in place before
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
+  if (manual && matchesSingleEntry(manual)) {
+    const config = (await futuresRequest('GET','/fapi/v1/symbolConfig',{symbol:info.symbol})).data;
+    const setting = config.find(row => row.symbol === info.symbol);
+    if (dual || setting?.marginType !== 'CROSSED' || Number(setting.leverage) !== openingLeverage ||
+        info.quantity_step !== 1 || payload.quantity > info.market_max_quantity)
+      throw Error('MANUAL_SINGLE_CONFIGURATION_CHANGED');
+  }
   const surgeEntry = scoped && conformed.intent.effect === "OPEN";
   if (surgeEntry) await surgeFuturesEntryObservation(info.symbol);
   if (manual && (Number(conformed.order.quantity) !== payload.quantity ||
