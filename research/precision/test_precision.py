@@ -85,3 +85,65 @@ class ReplayTests(unittest.TestCase):
         audit(c, {}, {})
         self.assertIn("기대값 또는 안정성 미달", c["blockers"])
         self.assertEqual(c["decision"], "HOLD")
+
+
+class OmissionTests(unittest.TestCase):
+    def test_every_required_field_fails_closed(self):
+        # Isolated synthetic positive control. Nothing is sent to storage.
+        from copy import deepcopy
+
+        keys = [k for fields in POLICY["checklist"].values() for k in fields]
+        self.assertEqual(len(keys), 145)
+        core = {
+            k: 1 for name, fields in POLICY["checklist"].items()
+            if 4 <= int(name[:2]) <= 10 for k in fields
+        }
+        for k in ("liquidity", "stop_clusters", "liquidations", "depth", "imbalance", "slippage"):
+            core.pop(k)
+        for group in ("patterns", "candles"):
+            core[group] = dict.fromkeys(POLICY[group], False)
+        core["ema"] = dict.fromkeys(POLICY["required_ema"], 1)
+        paths = {m: {"n": 100} for m in POLICY["horizons_minutes"]}
+        bench = {"bias": "SHORT", "replay": {"horizons": paths}}
+        plan = dict(P, confluence=["volume", "trend", "structure"], signal_confirmed=True)
+        replay_data = dict(
+            n=100, entries=80, holdout_n=30, horizons=paths, stable=True,
+            tp_given_fill=[.7, .4, .25], direct_stop_given_fill=.25,
+            minute_replay=True, ev=.01, conditional_ev=.0125, holdout=.01,
+            exclusive_outcomes={"a": {"probability": .6}, "b": {"probability": .4}},
+        )
+        alias = dict(sample="n", tp_probabilities="tp_given_fill", direct_stop="direct_stop_given_fill")
+        base = {
+            "market": "b:TEST",
+            "frames": {f: core.copy() for f in POLICY["frames"]},
+            "metrics": {k: True for k in keys if k not in POLICY["frames"]
+                        and k not in core and k not in plan and k not in replay_data
+                        and k not in alias and k not in ("btc_direction", "btc_paths")},
+            "plan": plan, "replay": replay_data,
+        }
+        audit(base, bench, {})
+        self.assertEqual(base["decision"], "PASS", base["blockers"])
+        for key in keys:
+            with self.subTest(key=key):
+                c, btc = deepcopy((base, bench))
+                if key == "btc_direction":
+                    del btc["bias"]
+                elif key == "btc_paths":
+                    del btc["replay"]["horizons"]
+                elif key in POLICY["frames"]:
+                    del c["frames"][key]
+                elif key in core:
+                    del c["frames"]["1h"][key]
+                else:
+                    field = alias.get(key, key)
+                    section = next(d for d in ("metrics", "plan", "replay") if field in c[d])
+                    del c[section][field]
+                audit(c, btc, {})
+                self.assertEqual(c["decision"], "HOLD")
+                self.assertTrue(any(key in row["missing"] for row in c["checklist"].values()))
+
+    def test_inconsistent_probabilities(self):
+        from gates import valid_outcomes
+        for bad in [None, {}, {"a": {}}, {"a": {"probability": .8}},
+                    {"a": {"probability": 1.1}, "b": {"probability": -.1}}]:
+            self.assertFalse(valid_outcomes(bad))

@@ -123,7 +123,7 @@ def candidates(markets, focus):
     return result
 
 
-def flow(client, v, s, ref, at):
+def flow(client, v, s, ref, at, perp):
     keys = [
         "depth" if v == "b" else "book",
         "spot",
@@ -177,8 +177,9 @@ def flow(client, v, s, ref, at):
             "oi_change": m["oi"] / float(z["oi"][-25]["sumOpenInterest"]) - 1,
             "price_change": ref.get("change"),
         }
-    if z["spot"] and v == "b":
-        m["basis"] = ref["price"] / float(z["spot"]["price"]) - 1
+    if z["spot"] and perp and abs(perp["ts"] - at) < 300000:
+        # Cross-market reference for KRW candidates uses both prices in USDT.
+        m["basis"] = perp["price"] / float(z["spot"]["price"]) - 1
     if z["taker"] and "taker_ratio" in m:
         m["cvd"] = sum(
             float(r["buyVol"]) - float(r["sellVol"]) for r in z["taker"][-24:]
@@ -188,11 +189,12 @@ def flow(client, v, s, ref, at):
         recent = z["funding"]
         if abs(recent[-1]["fundingTime"] - at) < 12 * HOUR:
             m["funding"] = float(recent[-1]["fundingRate"])
-        for _ in range(2):
+        # Up to 9,000 hourly funding settlements in the history window.
+        for _ in range(18):
             if len(recent) < 500 or recent[0]["fundingTime"] < at - 9000 * HOUR:
                 break
             extra = client.data([["funding", s, "", recent[0]["fundingTime"] - 1]])[0]
-            if not extra:
+            if not extra or extra[-1]["fundingTime"] >= recent[0]["fundingTime"]:
                 break
             recent = extra + recent
         fund = [(item["fundingTime"], float(item["fundingRate"])) for item in recent]

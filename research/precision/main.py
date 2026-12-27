@@ -46,7 +46,7 @@ def prepare(client, v, s, ms, at, btc, bench):
         )
         if s != "BTC":
             m.update(relative(dsets, bench))
-        orderflow, fund = flow(client, v, s, ref, at)
+        orderflow, fund = flow(client, v, s, ref, at, ms["b"].get(s))
         m.update(orderflow)
         m["stop_clusters"] = {
             "estimated": [
@@ -196,7 +196,7 @@ def run(client, at, focus=()):
     if not btc:
         btc = {"bias": "WAIT"}
     for c in rows:
-        if not btc.get("replay") or not btc["replay"]["minute_replay"]:
+        if not btc.get("replay") or not btc["replay"].get("minute_replay"):
             c["errors"].append("BTC 검증 불가")
         audit(c, btc, common)
     rows.sort(
@@ -243,7 +243,7 @@ def render(report):
     ]
     for c in report["candidates"]:
         r = c.get("replay", {})
-        ev = "{:+.3%}".format(r["ev"]) if r else "—"
+        ev = "{:+.3%}".format(r["ev"]) if r.get("ev") is not None else "—"
         count = sum(len(k["missing"]) for k in c["checklist"].values())
         lines.append(f"|{c['market']}|{c['decision']}|{r.get('n', 0)}|{ev}|{count}|")
     lines += [
