@@ -1,3 +1,4 @@
+import { assertCancel } from '../gateway/manual-order-cancel.mjs';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { assertManualOrder } from '../gateway/manual-order-authority.mjs';
@@ -51,11 +52,16 @@ if (health.ok !== true || health.deployment_commit !== process.env.GITHUB_SHA ||
   health.keys_configured?.[exchange] !== true) throw Error('MANUAL_GATEWAY_NOT_READY');
 
 const order = JSON.parse(orderInput);
-const command = { exchange, action: 'create_order', manual_order: true,
+const cancel = order.type === 'CANCEL_SHORT_GROUP';
+const command = { exchange, action: cancel ? 'cancel_order' : 'create_order', manual_order: true,
   engine_version: health.version, order };
 if (exchange === 'binance_futures' && order.position_effect === 'OPEN') {
   command.leverage = Number(process.env.LEVERAGE);
 }
+if (cancel) {
+  assertCancel(command);
+  if (process.env.LEVERAGE) throw Error('NO_LEVERAGE_ON_CANCEL');
+} else {
 assertManualOrder(command);
 const [portfolio, pending] = await Promise.all([
   signedRead('portfolio'),
@@ -69,6 +75,7 @@ if (exchange === 'binance_futures' && !Array.isArray(portfolio.positions)) {
   throw Error('MANUAL_FUTURES_POSITIONS_UNVERIFIED');
 }
 assertManualSymbolBudget(command, portfolio, pending);
+}
 
 const body = JSON.stringify(command);
 const timestamp = String(Date.now()), nonce = randomUUID();
@@ -96,5 +103,6 @@ if (!response.ok || data.ok !== true) {
 } else {
   const result = data.result?.order ?? data.result;
   console.log(JSON.stringify({ status: result?.status ?? 'UNKNOWN',
+    ...(cancel?{entryStatus:result.entryStatus,filled:result.filled,removed:result.removed}:{}),
     reconciliation_pending: data.result?.reconciliation_pending ?? false }));
 }
