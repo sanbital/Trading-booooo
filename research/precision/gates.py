@@ -13,6 +13,17 @@ def present(v):
     return True
 
 
+def valid_outcomes(rows):
+    if not rows or not isinstance(rows, dict):
+        return False
+    probabilities = [v.get("probability") for v in rows.values() if isinstance(v, dict)]
+    return (
+        len(probabilities) == len(rows)
+        and all(type(v) in (int, float) and 0 <= v <= 1 for v in probabilities)
+        and abs(sum(probabilities) - 1) <= 1e-8
+    )
+
+
 def audit(c, btc, common):
     f = c.get("frames", {})
     p = c.get("plan", {})
@@ -40,15 +51,15 @@ def audit(c, btc, common):
     )
     for key in core:
         data[key] = [f.get(fr, {}).get(key) for fr in POLICY["frames"]]
-    if len(r.get("horizons", {})) != len(POLICY["horizons_minutes"]):
+    if len(r.get("horizons") or {}) != len(POLICY["horizons_minutes"]):
         data["horizons"] = None
     if len(data.get("btc_paths") or {}) != len(POLICY["horizons_minutes"]):
         data["btc_paths"] = None
     for fr in f.values():
         for name in ["patterns", "candles"]:
-            if set(fr.get(name, {})) != set(POLICY[name]):
+            if set(fr.get(name) or {}) != set(POLICY[name]):
                 data[name] = None
-        if set(map(int, fr.get("ema", {}))) != set(POLICY["required_ema"]):
+        if set(map(int, fr.get("ema") or {})) != set(POLICY["required_ema"]):
             data["ema"] = None
     data = clean(data)
     checklist = {}
@@ -87,16 +98,21 @@ def audit(c, btc, common):
             blockers.append(k)
     t = POLICY["thresholds"]
     if (
-        r.get("n", 0) < t["minimum_cases"]
-        or r.get("entries", 0) < 10
-        or r.get("holdout_n", 0) < 10
+        (r.get("n") or 0) < t["minimum_cases"]
+        or (r.get("entries") or 0) < 10
+        or (r.get("holdout_n") or 0) < 10
     ):
         blockers.append("유효 표본 부족")
-    if len(p.get("confluence", [])) < t["min_independent_reasons"]:
+    if len(set(p.get("confluence") or [])) < t["min_independent_reasons"]:
         blockers.append("독립 근거 부족")
-    if p.get("rr", 0) < t["min_reward_risk"]:
+    if (p.get("rr") or 0) < t["min_reward_risk"]:
         blockers.append("손익비 미달")
-    if (r.get("tp_given_fill", [None])[0] or 0) < t["min_tp1_given_fill"]:
+    tp = data.get("tp_probabilities")
+    if not isinstance(tp, list) or len(tp) != 3 or any(
+        type(v) not in (int, float) or not 0 <= v <= 1 for v in tp
+    ):
+        blockers.append("분할 익절 확률 누락 또는 오류")
+    elif tp[0] < t["min_tp1_given_fill"]:
         blockers.append("1차 익절률 미달")
     if (
         r.get("direct_stop_given_fill") is None
@@ -107,15 +123,13 @@ def audit(c, btc, common):
         (r.get(k) or 0) > 0 for k in ["ev", "conditional_ev", "holdout"]
     ) or not r.get("stable"):
         blockers.append("기대값 또는 안정성 미달")
+    if data.get("split") != POLICY["split"]:
+        blockers.append("분할 비중 불일치")
     if btc.get("bias") != p.get("side") or btc.get("bias") not in ["LONG", "SHORT"]:
         blockers.append("BTC 방향 불일치 또는 관망")
     if any(v["missing"] for v in checklist.values()):
         blockers.append("필수 데이터 미확인")
-    if (
-        r
-        and abs(sum(v["probability"] for v in r["exclusive_outcomes"].values()) - 1)
-        > 1e-8
-    ):
+    if r and not valid_outcomes(data.get("exclusive_outcomes")):
         blockers.append("시나리오 확률 오류")
     c.update(
         checklist=checklist, blockers=blockers, decision="HOLD" if blockers else "PASS"
