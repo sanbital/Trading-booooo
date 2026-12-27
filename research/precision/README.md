@@ -56,3 +56,9 @@ GitHub 분석 작업은 저장소 읽기와 OIDC만 사용한다. Supabase 함�
 5. 신규 손절 등록도 유효한 동일 방향의 구조 분석 가격과 일치해야 한다. 거래소에서 직접 바꾼 주문까지 이 프로그램으로 차단할 수 없다. DB의 소유자 권한으로 승인 내역 자체를 조작하지 않도록 운영 접근을 제한한다. 분석은 자동, 거래는 수동이다.
 
 배포 검증은 `python -m unittest`(이 디렉터리), `node --test gateway/manual-order*.test.mjs`(저장소 루트), 일회용 PostgreSQL에서 마이그레이션 후 `supabase/tests/locked_stop.sql`로 수행한다. 실계좌에 시험 주문을 보내지 않는다.
+
+### 수동 롱·숏 최초 보호
+
+`PROTECT_ENTRY`는 단방향 선물에서 명시적으로 요청한 기존 지정가 한 건 또는 보유 포지션 한 건에만 사용한다. 입력은 market, identifier, basis, position_side, 청산 side, position_effect=CLOSE, stop_price, 오름차순(롱) 또는 내림차순(숏) targets 3개와 10분 이내 expires(밀리초)다. 배율을 지정하지 않는다. 서명 전에 거래소에서 주문 ID와 원수량 또는 포지션 수량을 확인한다. 기존 손절이나 익절이 있으면 중지한다. 최초 손절은 기존 DB 구조 검증을 통과해야 한다.
+
+STOP_MARKET을 먼저 확인하고 TAKE_PROFIT 지정가 3건을 40%, 35%, 잔량 순으로 등록한다. 모두 CONTRACT_PRICE 조건과 reduceOnly로 제한한다. 조건 주문은 진입 주문과 독립적이다. 진입 전 선도달, 부분 체결, 원주문 취소 후에는 잔여 주문을 재조회한다. 주문 상태가 불확실하면 재시도나 자동 취소 없이 확인한다. 감시나 자동매매를 켜지 않는다.

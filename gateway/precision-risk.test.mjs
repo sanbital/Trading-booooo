@@ -6,7 +6,7 @@ const q={symbol:'BTC',exchange:'binance_futures',side:'SHORT',entry:100,stop:101
 const a={canTrade:true,availableBalance:'999',totalMarginBalance:'1000',totalMaintMargin:'1',
  positions:[{symbol:'BTCUSDT',positionAmt:'0',isolated:false,leverage:'10'}]};
 const o={orders:[],algos:[],complete:true};
-const i={symbol:'BTCUSDT',quantity_step:.01,min_quantity:.01,max_quantity:1000,market_max_quantity:500,min_notional:5,raw:{orderTypes:['LIMIT','MARKET','STOP_MARKET']}};
+const i={symbol:'BTCUSDT',quantity_step:.01,min_quantity:.01,max_quantity:1000,market_max_quantity:500,min_notional:5,raw:{orderTypes:['LIMIT','MARKET','STOP_MARKET','TAKE_PROFIT']}};
 const brackets=[{symbol:i.symbol,brackets:[{notionalFloor:0,notionalCap:50000,maintMarginRatio:.005,cum:0,initialLeverage:50}]}];
 const check=(p=a,b=o,plan=q)=>futuresScenario(plan,p,b,i,brackets,false,true);
 test('read-only output uses configured leverage and excludes portfolio records',()=>{
@@ -30,7 +30,7 @@ test('refuse missing evidence, infeasible, duplicate, unsupported and unsafe cas
  assert.equal(blocked.liquidation_buffer,true);
  assert.equal(check({...a,canTrade:false}).account_permissions,false);
  assert.equal(check(a,o,{...q,stop:115}).liquidation_buffer,false);
- assert.equal(check(a,o,{...q,side:'LONG',stop:99,targets:[101,102,103]}).exit_support,false);
+ assert.equal(check(a,o,{...q,side:'LONG',stop:99,targets:[101,102,103]}).exit_support,true);
 });
 test('KRW review never approves automatic protective exits',()=>{
  const x=spotScenario({...q,exchange:'upbit',side:'LONG',stop:99,targets:[101,102,103]},

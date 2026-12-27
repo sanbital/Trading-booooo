@@ -1,3 +1,4 @@
+import { protectEntry } from './manual-protection.mjs';
 import { replaceShortExits } from './manual-order-replace.mjs';
 import { assertCancel, cancelShortGroup } from "./manual-order-cancel.mjs";
 import { validateScenario, futuresScenario, spotScenario } from "./precision-risk.mjs";
@@ -2688,9 +2689,10 @@ async function manualProfitOrder(command) {
 }
 
 async function manualCreateOrder(command) {
-  if (command.order.type==='REPLACE_SHORT_EXITS') {
+  if (['REPLACE_SHORT_EXITS','PROTECT_ENTRY'].includes(command.order.type)) {
     const symbol=command.order.market;
-    return replaceShortExits(command,{
+    const execute=command.order.type==='PROTECT_ENTRY'?protectEntry:replaceShortExits;
+    return execute(command,{
       info:await binanceFuturesExchangeInfo(symbol),dual:await futuresPositionSideDual(),
       format:formatStep,
       quote:async()=>Number((await publicBinanceFutures('/fapi/v1/ticker/price',{symbol})).price),

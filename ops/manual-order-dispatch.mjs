@@ -1,3 +1,4 @@
+import { exposure } from '../gateway/manual-protection.mjs';
 import { validateSet, preflight, verifySet } from './manual-protected-set.mjs';
 import { assertCancel } from '../gateway/manual-order-cancel.mjs';
 import { readFileSync } from 'node:fs';
@@ -111,7 +112,14 @@ if (!response.ok || data.ok !== true) {
 }
 
 const input = JSON.parse(orderInput);
-if (input.type === 'VERIFY_PROTECTED_SET') {
+if (input.type === 'PROTECT_ENTRY') {
+  if (exchange!=='binance_futures'||process.env.LEVERAGE) throw Error('PROTECTION_VENUE');
+  const [portfolio,pending]=await Promise.all([
+    signedRead('p10_portfolio',{force_rest:true}),signedRead('v18_open_orders',{force_rest:true})
+  ]);
+  const bound=exposure(input,portfolio,pending);
+  await submit({...input,...bound});
+} else if (input.type === 'VERIFY_PROTECTED_SET') {
   if (exchange !== 'binance_futures') throw Error('MANUAL_VERIFY_VENUE');
   await verifySet(input, signedRead);
 } else if (input.type === 'PROTECTED_SET') {
