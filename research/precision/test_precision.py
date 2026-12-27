@@ -93,7 +93,7 @@ class OmissionTests(unittest.TestCase):
         from copy import deepcopy
 
         keys = [k for fields in POLICY["checklist"].values() for k in fields]
-        self.assertEqual(len(keys), 145)
+        self.assertEqual(len(keys), 146)
         core = {
             k: 1 for name, fields in POLICY["checklist"].items()
             if 4 <= int(name[:2]) <= 10 for k in fields
@@ -105,7 +105,10 @@ class OmissionTests(unittest.TestCase):
         core["ema"] = dict.fromkeys(POLICY["required_ema"], 1)
         paths = {m: {"n": 100} for m in POLICY["horizons_minutes"]}
         bench = {"bias": "SHORT", "replay": {"horizons": paths}}
-        plan = dict(P, confluence=["volume", "trend", "structure"], signal_confirmed=True)
+        evidence = dict(method="structure_first_v1", stop=103, pivot=102, training_n=70,
+                        fib=102, anchor=102, trend=102, volume=102, atr=2.5,
+                        adverse_4h_median=.01, reference_close=99, candle="confirmed")
+        plan = dict(P, stop_evidence=evidence, invalidation=102, confluence=["volume", "trend", "structure"], signal_confirmed=True)
         replay_data = dict(
             n=100, entries=80, holdout_n=30, horizons=paths, stable=True,
             tp_given_fill=[.7, .4, .25], direct_stop_given_fill=.25,

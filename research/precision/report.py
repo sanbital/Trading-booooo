@@ -41,6 +41,14 @@ def render_private(report):
 def details(c, r):
     out = []
     p = c["plan"]
+    e = p["stop_evidence"]
+    out.extend([
+        f"신규 시나리오 무효화선 {e['pivot']:.8g} · 손절 {p['stop']:.8g} · 확정봉 {e['candle']}",
+        f"지지·저항 {e['anchor']:.8g} · 인접 피보나치 {e['fib']:.8g} · 추세 {e['trend']:.8g} · 매물대 {e['volume']:.8g}",
+        f"1시간 ATR {e['atr']:.6g} · 과거 {e['training_n']}건의 4시간 역행폭 중앙값 {pct(e['adverse_4h_median'])}",
+        "기존 손절가는 고정합니다. 평단과 수량이 바뀌면 손실과 손익비를 재계산하고 위험 초과 시 수량 축소를 제안하거나 진입을 보류합니다.",
+        "시장 구조 변화와 변경 근거를 제시하고 가격별 명시 승인을 받기 전에는 손절을 옮길 수 없습니다.",
+    ])
     out += [
         "",
         "|시간|상승|횡보|하락|수익률 중앙값|가격 중앙값|25~75% 가격|",

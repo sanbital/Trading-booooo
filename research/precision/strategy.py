@@ -1,4 +1,5 @@
 from technical import series
+from stop_policy import structural_stop, reprice_locked
 from client import POLICY, np, pd, HOUR, M, kst
 
 
@@ -101,7 +102,9 @@ def krw_tick(price):
     return 0.00000001
 
 
-def plan(frames, venue, tick, side, live):
+def plan(frames, venue, tick, side, live, sample):
+    locked = structural_stop(frames, side, sample, krw_tick if venue == "u" else lambda _: tick)
+    pivot, stop = locked["pivot"], locked["stop"]
     x = frames["1h"]
     q = frames["15m"]
     a = x["atr"]
@@ -124,13 +127,11 @@ def plan(frames, venue, tick, side, live):
         step = krw_tick(y) if venue == "u" else tick
         return round(round(y / step) * step, 10)
 
-    choices = [v for v in levels if 0.4 * a <= sign * (live - v) <= 1.8 * a]
+    choices = [v for v in levels if 0.4 * a <= sign * (live - v) <= 1.8 * a
+               and sign * (rnd(v) - stop) > 0]
     if not choices:
-        raise ValueError("no_entry_cluster")
+        raise ValueError("고정 손절 안쪽 진입 근거 부족")
     entry = rnd(max(choices, key=lambda v: (len(reasons(v)), -abs(abs(live - v) - a))))
-    beyond = [v for v in levels if 0.65 * a < sign * (entry - v) < 1.6 * a]
-    pivot = min(beyond, key=lambda v: abs(v - entry)) if beyond else entry - sign * a
-    stop = rnd(pivot - sign * 0.4 * a)
     risk = abs(stop - entry)
     targets = []
     for m in [1, 2, 3.5]:
@@ -145,14 +146,16 @@ def plan(frames, venue, tick, side, live):
         and all(sign * (b - a) > 0 for a, b in zip([entry] + targets, targets))
     ):
         raise ValueError("invalid_ladder")
-    rr = sum((p - entry) * sign * w for p, w in zip(targets, POLICY["split"])) / risk
+    risk_check = reprice_locked(dict(side=side, stop=stop, stop_evidence=locked,
+                                targets=targets, split=POLICY["split"]), entry, 1)
     return dict(
         side=side,
         entry=entry,
         stop=stop,
         targets=targets,
         split=POLICY["split"],
-        rr=rr,
+        rr=risk_check["rr"],
+        stop_evidence=locked,
         confluence=reasons(entry),
         invalidation=pivot,
         atr=a,

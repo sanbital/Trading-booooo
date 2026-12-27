@@ -97,6 +97,15 @@ def audit(c, btc, common):
         if k not in na and data.get(k) is not True:
             blockers.append(k)
     t = POLICY["thresholds"]
+    evidence = p.get("stop_evidence")
+    if not (isinstance(evidence, dict) and present(evidence)
+            and evidence.get("method") == POLICY["stop_lock"]["method"]
+            and evidence.get("stop") == p.get("stop")
+            and evidence.get("pivot") == p.get("invalidation")
+            and (evidence.get("training_n") or 0) >= t["minimum_cases"]
+            and all(k in evidence for k in ("fib","anchor","trend","volume","atr",
+                                            "adverse_4h_median","reference_close","candle"))):
+        blockers.append("손절 고정 근거 누락 또는 불일치")
     if (
         (r.get("n") or 0) < t["minimum_cases"]
         or (r.get("entries") or 0) < 10
