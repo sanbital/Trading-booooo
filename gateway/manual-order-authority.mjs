@@ -1,3 +1,4 @@
+import { checkReplacement } from './manual-order-replace.mjs';
 import { assertProfitIntent } from './manual-order-profit.mjs';
 import crypto from 'node:crypto';
 
@@ -17,6 +18,7 @@ export function assertManualOrder(command) {
   if (!ownKeys(command, keys) || command.manual_order !== true || command.action !== 'create_order' ||
     !['upbit', 'binance_futures'].includes(command.exchange) ||
     !command.order || typeof command.order !== 'object') refuse('MANUAL_ORDER_SHAPE_INVALID');
+  if (command.order.type === 'REPLACE_SHORT_EXITS') return checkReplacement(command);
   if (command.order.type === 'TAKE_PROFIT') return assertProfitIntent(command);
   if (!ownKeys(command.order, orderKeys)) refuse('MANUAL_ORDER_SHAPE_INVALID');
   const order = command.order;

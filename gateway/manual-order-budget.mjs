@@ -1,3 +1,4 @@
+import { checkExitSnapshot, checkReplacement } from './manual-order-replace.mjs';
 import { createHash } from 'node:crypto';
 import { assertProfitCapacity } from './manual-order-profit.mjs';
 export const MANUAL_MARGIN_FRACTION = 0.40;
@@ -42,6 +43,10 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   } else if (!Array.isArray(pending) || pending.length >= 100 ||
     !portfolio.prices || !Array.isArray(portfolio.unpriced_assets)) {
     refuse('MANUAL_PENDING_UNVERIFIED');
+  }
+  if (order.type === 'REPLACE_SHORT_EXITS') {
+    checkReplacement(command);
+    return checkExitSnapshot(order,portfolio,pending);
   }
   if (order.type === 'TAKE_PROFIT') return assertProfitCapacity(command, portfolio, pending);
   const pendingRows = futures ? [...pending.orders, ...pending.algos] : pending;

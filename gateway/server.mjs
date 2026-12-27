@@ -1,3 +1,4 @@
+import { replaceShortExits } from './manual-order-replace.mjs';
 import { assertCancel, cancelShortGroup } from "./manual-order-cancel.mjs";
 import { validateScenario, futuresScenario, spotScenario } from "./precision-risk.mjs";
 import { profitParams } from './manual-order-profit.mjs';
@@ -2687,6 +2688,22 @@ async function manualProfitOrder(command) {
 }
 
 async function manualCreateOrder(command) {
+  if (command.order.type==='REPLACE_SHORT_EXITS') {
+    const symbol=command.order.market;
+    return replaceShortExits(command,{
+      info:await binanceFuturesExchangeInfo(symbol),dual:await futuresPositionSideDual(),
+      format:formatStep,
+      quote:async()=>Number((await publicBinanceFutures('/fapi/v1/ticker/price',{symbol})).price),
+      request:async(method,params)=>(await futuresRequest(method,'/fapi/v1/algoOrder',params,
+        {timeoutMs:5000,retryTimestamp:false})).data,
+      read:async()=>{
+        const [portfolio,pending]=await Promise.all([
+          p10Portfolio('binance_futures',true),readFuturesOpenOrdersRest()
+        ]);
+        return {portfolio,pending};
+      }
+    });
+  }
   const futures = command.exchange === 'binance_futures';
   const [portfolio, pending] = await Promise.all([
     futures ? p10Portfolio('binance_futures', true) : upbitPortfolio(),
