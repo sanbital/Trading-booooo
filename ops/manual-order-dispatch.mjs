@@ -1,3 +1,4 @@
+import { validateSet, preflight, verifySet } from './manual-protected-set.mjs';
 import { assertCancel } from '../gateway/manual-order-cancel.mjs';
 import { readFileSync } from 'node:fs';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
@@ -51,7 +52,7 @@ if (health.ok !== true || health.deployment_commit !== process.env.GITHUB_SHA ||
   health.manual_order_gateway?.max_margin_fraction_per_symbol !== MANUAL_MARGIN_FRACTION ||
   health.keys_configured?.[exchange] !== true) throw Error('MANUAL_GATEWAY_NOT_READY');
 
-const order = JSON.parse(orderInput);
+async function submit(order) {
 const cancel = order.type === 'CANCEL_SHORT_GROUP';
 const command = { exchange, action: cancel ? 'cancel_order' : 'create_order', manual_order: true,
   engine_version: health.version, order };
@@ -92,17 +93,37 @@ try {
 } catch {
   console.error(JSON.stringify({ status: 'UNKNOWN',
     instruction: 'Read the exchange order by exact client identifier before any retry.' }));
-  process.exit(1);
+  throw Error('MANUAL_SUBMISSION_UNKNOWN');
 }
 const data = await response.json().catch(() => ({}));
 if (!response.ok || data.ok !== true) {
   console.error(JSON.stringify({ status: 'UNCONFIRMED',
     code: data.code ?? `HTTP_${response.status}`, submissionPhase: data.submissionPhase ?? null,
     exchangeSubmissionAttempted: data.exchangeSubmissionAttempted ?? null }));
-  process.exitCode = 1;
+  throw Error('MANUAL_SUBMISSION_UNCONFIRMED');
 } else {
   const result = data.result?.order ?? data.result;
   console.log(JSON.stringify({ status: result?.status ?? 'UNKNOWN',
     ...(cancel?{entryStatus:result.entryStatus,filled:result.filled,removed:result.removed}:{}),
     reconciliation_pending: data.result?.reconciliation_pending ?? false }));
+}
+
+}
+
+const input = JSON.parse(orderInput);
+if (input.type === 'VERIFY_PROTECTED_SET') {
+  if (exchange !== 'binance_futures') throw Error('MANUAL_VERIFY_VENUE');
+  await verifySet(input, signedRead);
+} else if (input.type === 'PROTECTED_SET') {
+  const leverage = Number(process.env.LEVERAGE);
+  validateSet(input, exchange, leverage);
+  await preflight(input, leverage, signedRead);
+  try {
+    await submit(input.entry);
+    for (const target of input.targets) await submit(target);
+  } finally {
+    await verifySet(input, signedRead);
+  }
+} else {
+  await submit(input);
 }

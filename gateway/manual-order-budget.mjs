@@ -1,5 +1,22 @@
+import { createHash } from 'node:crypto';
 import { assertProfitCapacity } from './manual-order-profit.mjs';
 export const MANUAL_MARGIN_FRACTION = 0.40;
+
+// Expiring commitment to ONE explicitly confirmed post-only entry. The private
+// client identifier is also the permanent primary key of manual_order_dispatches.
+// The command carries no configurable cap or override flag.
+export function matchesSingleEntry(command) {
+  const {exchange, leverage, order:o} = command;
+  if (Date.now() >= Date.parse('2026-12-27T12:35:00Z') ||
+      command.manual_order !== true || command.action !== 'create_order' ||
+      exchange !== 'binance_futures' || o.type !== 'LIMIT_MAKER' ||
+      o.position_side !== 'SHORT' || o.position_effect !== 'OPEN' ||
+      o.side !== 'SELL' || !(o.stop_price > o.price)) return false;
+  const terms = [exchange, leverage, o.market, o.identifier, o.quantity, o.price,
+    o.stop_price, o.side, o.position_side, o.position_effect, o.type];
+  return createHash('sha256').update(JSON.stringify(terms)).digest('hex') ===
+    'ecc4e28bb9ae953d107cdf3e6ed80a27c51ea4636a0fc303318eb0cd2986e638';
+}
 
 const refuse = code => { throw Object.assign(new Error(code), { code, status: 409,
   submissionPhase: 'PRE_SEND', exchangeSubmissionAttempted: false }); };
@@ -76,7 +93,12 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   }
   const equity = Number(portfolio.total_equity_quote);
   const available = Number(portfolio.available_quote);
-  if (existingMargin + newMargin > equity * MANUAL_MARGIN_FRACTION + 1e-8) {
+  const single = matchesSingleEntry(command);
+  const fraction = single ? 0.80 : MANUAL_MARGIN_FRACTION;
+  if (single && (existingMargin !== 0 || portfolio.positions_complete !== true ||
+      Math.floor(equity * fraction * command.leverage / order.price) !== order.quantity ||
+      available < newMargin * (1 + 0.002 * command.leverage))) refuse('MANUAL_SINGLE_SIZE_CHANGED');
+  if (existingMargin + newMargin > equity * fraction + 1e-8) {
     refuse('MANUAL_SYMBOL_MARGIN_EXCEEDED');
   }
   if (newMargin > available + 1e-8) refuse('MANUAL_AVAILABLE_MARGIN_EXCEEDED');
