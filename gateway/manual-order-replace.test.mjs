@@ -8,7 +8,7 @@ function fixture(){
     type:'REPLACE_SHORT_EXITS',side:'BUY',position_side:'SHORT',position_effect:'CLOSE',
     basis:100,quantity:20,stop_price:104,expires:Date.now()+60000,
     targets:[{price:96,quantity:8},{price:92,quantity:7},{price:85,quantity:5}],
-    previous:[{type:'STOP_MARKET',identifier:'tb-msl-protected10',price:110,quantity:16},
+    previous:[{type:'STOP_MARKET',identifier:'tb-msl-protected10',price:104,quantity:16},
       {type:'TAKE_PROFIT',identifier:'tb-manual-protected10-t2',price:91,quantity:4}]};
   const c={exchange:'binance_futures',manual_order:true,action:'create_order',order};
   const portfolio={exchange:c.exchange,total_equity_quote:1000,available_quote:1,accounts:[],
@@ -63,4 +63,31 @@ test('incomplete acknowledgement or size race never removes protection',async()=
   await assert.rejects(s.run);assert.equal(s.calls.length,1);
   assert.equal(s.pending.algos[0].orderType,'STOP_MARKET');
  }
+});
+
+test('repricing, size changes and vague permission cannot move a stop',async()=>{
+  for(const proof of [undefined,true,'approve','',{},'edited-basis']) {
+    const s=fixture();
+    s.c.order.stop_price=102;
+    s.c.order.stop_approval=proof;
+    assert.throws(()=>assertManualOrder(s.c),/EXIT_STOP_LOCKED/);
+    await assert.rejects(s.run,/EXIT_STOP_LOCKED/);
+    assert.equal(s.calls.length,0);
+  }
+});
+test('omitting the previous stop cannot evade the exchange snapshot',async()=>{
+  const s=fixture();
+  s.c.order.previous.shift();
+  s.c.order.stop_price=102;
+  await assert.rejects(s.run,/EXIT_ORDERS_CHANGED/);
+  assert.equal(s.calls.length,0);
+});
+test('quantity and target edits preserve the exact exchange stop',async()=>{
+  const s=fixture();
+  s.portfolio.positions[0].entry_price=s.c.order.basis=101;
+  s.portfolio.positions[0].quantity=s.c.order.quantity=24;
+  s.c.order.targets[0]={price:97,quantity:12};
+  await s.run();
+  assert.equal(+s.calls[0][1].triggerPrice,104);
+  assert.equal(+s.calls[0][1].quantity,24);
 });

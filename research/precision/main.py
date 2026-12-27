@@ -9,6 +9,7 @@ from sources import Feeds, aggressive, add_risk
 from markets import markets, candidates, flow
 from technical import analyze, relative
 from strategy import plan, near, simulate
+from stop_policy import adverse_sample
 
 VER = POLICY["version"]
 
@@ -86,7 +87,7 @@ def prepare(client, v, s, ms, at, btc, bench):
         # Use only the training period to choose a direction. A countertrend
         # hypothesis is retained as research and cannot pass the alignment gate.
         side = "LONG" if v == "u" or edge > 0 else "SHORT"
-        p = plan(f, v, ref["tick"], side, live)
+        p = plan(f, v, ref["tick"], side, live, adverse_sample(d, ids[:cut], side))
         c["plan"] = p
         p["valid_until"] = kst(at + 65 * M)
         if side != c["bias"]:

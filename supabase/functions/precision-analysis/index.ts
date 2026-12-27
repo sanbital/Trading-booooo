@@ -5,7 +5,7 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
 const issuer = 'https://token.actions.githubusercontent.com'
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'))
 const repo = 'sanbital/Trading-booooo'
-const version = 'precision-1.0.0'
+const version = 'precision-1.1.0'
 const out = (x: unknown,status=200) => Response.json(x,{status,headers:{'cache-control':'no-store'}})
 async function db(path:string, body?:unknown) {
   const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -92,6 +92,11 @@ Deno.serve(async req=>{
    const approved=report.candidates.filter((c:any)=>c.decision==='PASS')
    for(const c of approved){
     const t=policy.thresholds, s=c.replay
+    const e=c.plan?.stop_evidence
+    if(!e || e.method!=='structure_first_v1'||e.method!==policy.stop_lock?.method||
+       e.stop!==c.plan.stop||e.pivot!==c.plan.invalidation||!(e.training_n>=t.minimum_cases)||
+       !['anchor','fib','trend','volume','atr','adverse_4h_median','stop','pivot','reference_close']
+         .every(k=>Number.isFinite(e[k]))||!e.candle) return out({error:'stop_lock'},422)
     if(!Object.keys(policy.checklist).every(k=>['완료','해당 없음'].includes(c.checklist?.[k]?.state)&&c.checklist[k].missing.length===0)
       || !s || !(s.n>=t.minimum_cases&&s.ev>0&&s.conditional_ev>0&&s.tp_given_fill[0]>=t.min_tp1_given_fill&&
          s.direct_stop_given_fill<=t.max_direct_stop_given_fill&&s.holdout>0&&s.stable===true&&

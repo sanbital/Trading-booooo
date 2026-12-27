@@ -8,7 +8,7 @@ export function checkReplacement(c) {
   const o=c?.order;
   if (c?.exchange!=='binance_futures'||c.manual_order!==true||c.action!=='create_order'||
       'leverage' in c || !shape(o,['identifier','market','position_side','position_effect','side',
-      'type','basis','quantity','stop_price','targets','previous','expires']) ||
+      'type','basis','quantity','stop_price','targets','previous','expires','stop_approval']) ||
       o.type!=='REPLACE_SHORT_EXITS'||o.side!=='BUY'||o.position_effect!=='CLOSE'||
       o.position_side!=='SHORT'||!id(o.identifier)||o.identifier.length>32||
       typeof o.market!=='string'||!/^[A-Z0-9]{1,24}USDT$/.test(o.market)||
@@ -32,6 +32,15 @@ export function checkReplacement(c) {
         (a.type==='STOP_MARKET' && a.price<o.stop_price)) fail('EXIT_PREVIOUS_INVALID');
     ids.add(a.identifier);
   }
+  // A reference is not authority. The database must independently match it
+  // to a single approved order and changed structure before the writer lease.
+  const stops=o.previous.filter(a=>a.type==='STOP_MARKET');
+  if(stops.length>1)fail('EXIT_STOP_AMBIGUOUS');
+  const moves=stops.length===1 && stops[0].price!==o.stop_price;
+  if(moves && (typeof o.stop_approval!=='string' ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(o.stop_approval)))
+    fail('EXIT_STOP_LOCKED');
+  if(!moves && 'stop_approval' in o)fail('EXIT_APPROVAL_UNEXPECTED');
   return true;
 }
 
