@@ -4,6 +4,11 @@ on:
     - cron: '7 * * * *'
   workflow_dispatch:
     inputs:
+      futures_only:
+        description: Restrict deep analysis to USDT perpetuals
+        required: false
+        type: boolean
+        default: false
       focus:
         description: Optional comma-separated base symbols for additional research
         required: false
@@ -37,5 +42,6 @@ jobs:
       - name: Scan, verify and archive
         working-directory: research/precision
         env:
+          FUTURES_ONLY: ${{ inputs.futures_only }}
           FOCUS: ${{ inputs.focus }}
         run: python3 -u main.py

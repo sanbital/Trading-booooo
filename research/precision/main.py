@@ -5,6 +5,7 @@ import traceback
 from report import render_private
 from client import POLICY, M, HOUR, np, pd, iso, kst, Client, clean, os, time
 from gates import audit
+from sources import Feeds, aggressive, add_risk
 from markets import markets, candidates, flow
 from technical import analyze, relative
 from strategy import plan, near, simulate
@@ -56,6 +57,22 @@ def prepare(client, v, s, ms, at, btc, bench):
         }
         ids, cut, fractal = near(d, bench["1h"])
         m.update(fractal)
+        if ids:
+            try:
+                flow_data = d
+                flow_ids = ids
+                if v == "u":
+                    flow_data = client.bars("b", s, "1h", 9000, at)
+                    flow_ids = list(pd.Index(flow_data.t).get_indexer(d.iloc[ids].t))
+                    if min(flow_ids) < 0:
+                        raise ValueError("history")
+                m["historical_orderflow"] = aggressive(flow_data, flow_ids)
+                c.setdefault("sources", {})["historical_orderflow"] = [
+                    "Binance USD-M taker share at each analogue close",
+                    kst(at),
+                ]
+            except Exception:
+                client.errors["historical_orderflow/" + c["market"]] = "incomplete"
         m["shape_24h_training"] = (
             float(np.median([d.c.iloc[k + 24] / d.c.iloc[k] - 1 for k in ids[:cut]]))
             if cut
@@ -127,16 +144,11 @@ def enrich(c, client, at):
         "unlocks",
         "listing_project_events",
         "sector_rank",
-        "historical_orderflow",
-        "portfolio_risk",
-        "account_permissions",
-        "duplicate_check",
-        "exit_support",
-        "liquidation_buffer",
-        "risk_context",
     }
     for e in client.extra:
         k = e["metric"]
+        if k in c["metrics"]:
+            continue
         if e["scope"] not in ("global", c["market"]) or k not in permitted:
             continue
         if e["scope"] == "global" and k not in (
@@ -155,24 +167,21 @@ def enrich(c, client, at):
             continue
         c["metrics"][k] = e["value"]
         c.setdefault("sources", {})[k] = [e["source"], e["observed_at"]]
-    ctx = c["metrics"].get("risk_context")
-    if isinstance(ctx, dict) and c.get("replay"):
-        ratio = ctx.get("notional_per_equity")
-        if (
-            isinstance(ratio, (float, int))
-            and 0 < ratio <= 8
-            and ctx.get("entry") == c["plan"]["entry"]
-        ):
-            c["metrics"].update(
-                account_ev=ratio * c["replay"]["ev"],
-                account_loss=ratio * c["replay"]["stop_loss"],
-            )
 
 
 def run(client, at, focus=()):
     client.context()
     ms, common = markets(client, at)
     picks = candidates(ms, focus)
+    if os.getenv("FUTURES_ONLY") == "true":
+        picks = [q for q in picks if q[0] == "b"]
+    feeds = Feeds(client, at)
+    try:
+        feeds.collect([s for v, s in picks], ms["b"])
+    except Exception as ex:
+        feeds.errors["collect"] = type(ex).__name__
+    client.errors.update(feeds.errors)
+    common.update(feeds.values.get("*", {}))
     rows = []
     btc = {}
     baselines = {}
@@ -191,11 +200,21 @@ def run(client, at, focus=()):
             }
         if v == "b" and s == "BTC":
             btc = c
+        c["metrics"].update(feeds.values.get(s, {}))
+        for k, source in {
+            **feeds.sources.get("*", {}),
+            **feeds.sources.get(s, {}),
+        }.items():
+            c.setdefault("sources", {})[k] = [source, kst(at)]
         enrich(c, client, at)
         rows.append(c)
     if not btc:
         btc = {"bias": "WAIT"}
     for c in rows:
+        try:
+            add_risk(c, client)
+        except Exception as ex:
+            client.errors["risk/" + c["market"]] = type(ex).__name__
         if not btc.get("replay") or not btc["replay"].get("minute_replay"):
             c["errors"].append("BTC 검증 불가")
         audit(c, btc, common)
@@ -227,6 +246,7 @@ def run(client, at, focus=()):
             market_context=common,
             candidates=rows,
             recommendations=recs,
+            collection_version="2",
             error=not rows or not btc.get("replay"),
             execution="manual_only",
         )

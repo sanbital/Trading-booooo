@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           node gateway/stage-engine.mjs
           node --check gateway/server.mjs
-          node --test gateway/*surge*.test.mjs gateway/manual-order*.test.mjs gateway/order-writer-fence.test.mjs supabase/functions/surge-trader/*.test.mjs
+          node --test gateway/*surge*.test.mjs gateway/manual-order*.test.mjs gateway/precision-risk.test.mjs gateway/order-writer-fence.test.mjs supabase/functions/surge-trader/*.test.mjs
           docker build --build-arg RELEASE_COMMIT="$GITHUB_SHA" -t surge-gateway-stage gateway
           docker run -d --name surge-gate-boot -p 127.0.0.1:8099:8080 \
             -e SURGE_GATEWAY_WRITE_ENABLED=false surge-gateway-stage >/dev/null

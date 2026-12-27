@@ -1,3 +1,4 @@
+import {publicFeed,risk} from './evidence.ts'
 // Only a main-branch analysis job can read public market data or append reports.
 // Never accept an arbitrary URL, SQL, exchange credential or order instruction.
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
@@ -16,7 +17,7 @@ async function db(path:string, body?:unknown) {
 }
 const U='https://api.upbit.com/v1/', F='https://fapi.binance.com/fapi/v1/'
 const fixed:Record<string,string>={
-  b_all:F+'ticker/24hr',b_info:F+'exchangeInfo',u_all:U+'ticker/all?quote_currencies=KRW',
+  b_all:F+'ticker/24hr',taxonomy:F+'exchangeInfo',b_info:F+'exchangeInfo',u_all:U+'ticker/all?quote_currencies=KRW',
   u_info:U+'market/all?is_details=true', fear:'https://api.alternative.me/fng/',
   global:'https://api.coingecko.com/api/v3/global',trending:'https://api.coingecko.com/api/v3/search/trending',
   nq:'https://query1.finance.yahoo.com/v8/finance/chart/NQ%3DF?interval=1d&range=5d',
@@ -46,11 +47,13 @@ function url([key,s,frame,end,n]:[string,string,string,number,number]) {
 }
 async function market(q:Parameters<typeof url>[0]){
  try{
-  const r=await fetch(url(q),{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json'}})
+  if(q[0]==='feed')return await publicFeed(q[1],q[2]||'')
+  const r=await fetch(url(q),{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json','User-Agent':'Mozilla/5.0 (compatible; MarketResearch/1.0)'}})
   if(!r.ok){await r.body?.cancel();return {error:r.status}}
   const x=await r.json()
   if(q[0]==='b')return x.map((v:any[])=>[v[0],+v[1],+v[2],+v[3],+v[4],+v[5],+v[7],+v[9]])
   if(q[0]==='u')return x.reverse().map((v:any)=>[Date.parse(v.candle_date_time_utc+'Z'),v.opening_price,v.high_price,v.low_price,v.trade_price,v.candle_acc_trade_volume,v.candle_acc_trade_price,null])
+  if(q[0]==='taxonomy')return x.symbols.filter((a:any)=>a.status==='TRADING'&&a.contractType==='PERPETUAL'&&a.quoteAsset==='USDT').map((a:any)=>[a.symbol,a.underlyingSubType||[]])
   if(q[0]==='b_info')return x.symbols.filter((a:any)=>a.status==='TRADING'&&a.contractType==='PERPETUAL'&&a.quoteAsset==='USDT').map((a:any)=>[a.symbol,a.filters])
   if(q[0]==='sectors')return x.slice(0,30).map((a:any)=>[a.name,a.market_cap_change_24h,a.volume_24h])
   return x
@@ -69,6 +72,7 @@ Deno.serve(async req=>{
  }catch{return out({error:'identity'},401)}
  try{
   const body=await req.json()
+  if(body.op==='risk')return out(await risk(body.scenario))
   if(body.op==='data'&&Array.isArray(body.queries)&&body.queries.length>0&&body.queries.length<=6)
     return out(await Promise.all(body.queries.map(market)))
   if(body.op==='context'){

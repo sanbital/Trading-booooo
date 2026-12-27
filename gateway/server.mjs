@@ -1,3 +1,4 @@
+import { validateScenario, futuresScenario, spotScenario } from "./precision-risk.mjs";
 import { profitParams } from './manual-order-profit.mjs';
 import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
@@ -2615,7 +2616,7 @@ async function surgeNativeOrderTest(command) {
 
 const READ_ONLY_ACTIONS = new Set([
     "surge_order_test",
-    "portfolio", "v18_open_orders", "v18_entry_never_placed_proof",
+    "precision_risk", "portfolio", "v18_open_orders", "v18_entry_never_placed_proof",
     "futures_position_mode", "p10_portfolio", "accounts", "quote",
     "p10_quotes", "symbol_info", "get_order", "order_history",
     "trade_history", "open_orders", "fees", "v17_shadow_status",
@@ -2707,6 +2708,35 @@ async function handleCommand(command) {
     return v17StopCommand(command.action, command);
   }
   switch (String(command?.action || "")) {
+    case "precision_risk": {
+      validateScenario(command);
+      const manual=MANUAL_ORDER_SECRET.length>=32 && !!writerDatabase.url && !!writerDatabase.key && ORDER_WRITER_REQUIRED;
+      if (futures) {
+        const symbol=command.symbol+'USDT';
+        const [evidence,pending,info,tiers,mode,permissions]=await Promise.all([
+          readFuturesAccountRest(), readFuturesOpenOrdersRest(), binanceFuturesExchangeInfo(symbol),
+          futuresRequest('GET','/fapi/v1/leverageBracket',{symbol}),
+          futuresRequest('GET','/fapi/v1/positionSide/dual'),
+          binanceRequest('GET','/sapi/v1/account/apiRestrictions',{}).catch(()=>null)
+        ]);
+        const acct=evidence.account;
+        if (Array.isArray(acct.positions) && !acct.positions.some(p=>p.symbol===symbol)) {
+          const config=(await futuresRequest('GET','/fapi/v1/symbolConfig',{symbol})).data;
+          const setting=config.find(r=>r.symbol===symbol);
+          if (!setting || !['ISOLATED','CROSSED'].includes(setting.marginType)) throw Error('PRECISION_MARGIN_MODE_UNKNOWN');
+          acct.positions.push({symbol,positionAmt:'0',leverage:setting.leverage,isolated:setting.marginType==='ISOLATED'});
+        }
+        const assessment=futuresScenario(command,acct,pending,info,tiers.data,mode.data.dualSidePosition,manual && FUTURES_STREAM_READS);
+        if (typeof permissions?.data?.enableFutures==='boolean') {
+          assessment.account_permissions &&= permissions.data.enableFutures;
+        } else delete assessment.account_permissions;
+        return assessment;
+      }
+      const market='KRW-'+command.symbol;
+      const [portfolio,orders,chance]=await Promise.all([upbitPortfolio(),openOrders('upbit',market),
+        upbitRequest('GET','/v1/orders/chance',{query:{market}})]);
+      return spotScenario(command,portfolio,orders,chance.data,manual);
+    }
     case "surge_order_test":
       return surgeNativeOrderTest(command);
     case "portfolio":
