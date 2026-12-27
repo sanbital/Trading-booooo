@@ -177,7 +177,14 @@ jobs:
                 : !Array.isArray(open) || open.length >= 100) {
               throw new Error("OPEN_ORDER_EVIDENCE_INCOMPLETE");
             }
-            const nativeTest = await read("surge_order_test", { strategy: "JOINT_SURGE_V1" });
+            let nativeTest;
+            try {
+              nativeTest = await read("surge_order_test", { strategy: "JOINT_SURGE_V1" });
+            } catch (error) {
+              if (exchange !== "upbit" || error.message !== "GATEWAY_READ_HTTP_400_INSUFFICIENT_FUNDS_BID") throw error;
+              console.log("upbit: signed order test reached the venue, but the account lacks KRW for its minimum buy; manual buys remain balance-dependent.");
+              return;
+            }
             if (nativeTest?.tested !== true || nativeTest?.submitted !== false || nativeTest?.venue !== exchange) {
               throw new Error("NATIVE_ORDER_PERMISSION_UNVERIFIED");
             }
