@@ -1,0 +1,290 @@
+"""Analysis only. No exchange secret, signed trade interface or order dispatch."""
+
+import re
+import traceback
+from report import render_private
+from client import POLICY, M, HOUR, np, pd, iso, kst, Client, clean, os, time
+from gates import audit
+from markets import markets, candidates, flow
+from technical import analyze, relative
+from strategy import plan, near, simulate
+
+VER = POLICY["version"]
+
+
+def datasets(client, v, s, at):
+    return {
+        frame: client.bars(
+            v, s, frame, 9000 if frame == "1h" else 500 if frame == "15m" else 250, at
+        )
+        for frame in POLICY["frames"]
+    }
+
+
+def prepare(client, v, s, ms, at, btc, bench):
+    c = {"market": v + ":" + s, "metrics": {}, "errors": [], "frames": {}}
+    try:
+        ref = ms[v][s]
+        dsets = datasets(client, v, s, at)
+        d = dsets["1h"]
+        if len(d) < 2200:
+            raise ValueError("history_under_90_days")
+        f = c["frames"]
+        for frame, series in dsets.items():
+            f[frame] = analyze(series, frame)
+        m = c["metrics"]
+        live = ref["price"]
+        if v == "u":
+            ref["change"] = live / d.c.iloc[-24] - 1
+        m.update(
+            live=live,
+            tick_lot=[ref["tick"], ref["lot"], ref["minimum"]],
+            freshness=abs(at - ref["ts"]) < 5 * M,
+            turnover_rank=ref["rank"],
+            history_hours=len(d),
+            historical_gaps=int((d.t.diff().dropna() != HOUR).sum()),
+        )
+        if s != "BTC":
+            m.update(relative(dsets, bench))
+        orderflow, fund = flow(client, v, s, ref, at)
+        m.update(orderflow)
+        m["stop_clusters"] = {
+            "estimated": [
+                f["1h"]["support"] - 0.2 * f["1h"]["atr"],
+                f["1h"]["resistance"] + 0.2 * f["1h"]["atr"],
+            ]
+        }
+        ids, cut, fractal = near(d, bench["1h"])
+        m.update(fractal)
+        m["shape_24h_training"] = (
+            float(np.median([d.c.iloc[k + 24] / d.c.iloc[k] - 1 for k in ids[:cut]]))
+            if cut
+            else None
+        )
+        edge = m["shape_24h_training"] or 0
+        if not btc:
+            c["bias"] = "LONG" if edge > 0.001 else "SHORT" if edge < -0.001 else "WAIT"
+        else:
+            c["bias"] = btc["bias"]
+        # Use only the training period to choose a direction. A countertrend
+        # hypothesis is retained as research and cannot pass the alignment gate.
+        side = "LONG" if v == "u" or edge > 0 else "SHORT"
+        p = plan(f, v, ref["tick"], side, live)
+        c["plan"] = p
+        p["valid_until"] = kst(at + 65 * M)
+        if side != c["bias"]:
+            c["errors"].append("시장 방향 충돌")
+        if (
+            s != "BTC"
+            and (1 if side == "LONG" else -1) * m["relative_returns"][240] <= 0
+        ):
+            c["errors"].append("4시간 상대강도 불일치")
+        fees = (
+            (0.0002, 0.0005, max(0.0001, m.get("slippage", 0)))
+            if v == "b"
+            else (0.0005, 0.0005, max(0.0002, m.get("slippage", 0)))
+        )
+        m["cost_model"] = fees
+        r = simulate(client, v, s, d, ids, cut, p, fees, fund if v == "b" else [])
+        c["replay"] = r
+        if v == "b" and (
+            not fund
+            or not ids
+            or fund[0][0] > d.t.iloc[min(ids)] + 12 * HOUR
+            or np.diff(np.array(fund)[:, 0]).max() > 12 * HOUR
+            or "funding" not in m
+        ):
+            r["funding_cost"] = None
+            c["errors"].append("펀딩 이력 누락")
+        if r["successful_mae"] is None or abs(r["successful_mae"]) >= r["stop_loss"]:
+            c["errors"].append("성공 사례 역행폭 검증 미달")
+    except Exception as ex:
+        c["errors"].append(
+            str(ex)[:100] if isinstance(ex, ValueError) else type(ex).__name__
+        )
+        print(
+            c["market"],
+            type(ex).__name__,
+            traceback.extract_tb(ex.__traceback__)[-1].lineno,
+            flush=True,
+        )
+    c.setdefault("bias", "WAIT")
+    return c
+
+
+def enrich(c, client, at):
+    # External evidence cannot replace calculated indicators or overwrite gates.
+    permitted = {
+        "liquidations",
+        "exchange_search",
+        "community",
+        "sector_flow",
+        "news",
+        "nasdaq_futures",
+        "dxy",
+        "us_calendar",
+        "fomc_rates_cpi_jobs",
+        "unlocks",
+        "listing_project_events",
+        "sector_rank",
+        "historical_orderflow",
+        "portfolio_risk",
+        "account_permissions",
+        "duplicate_check",
+        "exit_support",
+        "liquidation_buffer",
+        "risk_context",
+    }
+    for e in client.extra:
+        k = e["metric"]
+        if e["scope"] not in ("global", c["market"]) or k not in permitted:
+            continue
+        if e["scope"] == "global" and k not in (
+            "nasdaq_futures",
+            "dxy",
+            "us_calendar",
+            "fomc_rates_cpi_jobs",
+            "news",
+        ):
+            continue
+        t = pd.Timestamp(e["observed_at"]).timestamp() * 1000
+        if (
+            not 0 <= at - t <= 65 * M
+            or pd.Timestamp(e["valid_until"]).timestamp() * 1000 <= at
+        ):
+            continue
+        c["metrics"][k] = e["value"]
+        c.setdefault("sources", {})[k] = [e["source"], e["observed_at"]]
+    ctx = c["metrics"].get("risk_context")
+    if isinstance(ctx, dict) and c.get("replay"):
+        ratio = ctx.get("notional_per_equity")
+        if (
+            isinstance(ratio, (float, int))
+            and 0 < ratio <= 8
+            and ctx.get("entry") == c["plan"]["entry"]
+        ):
+            c["metrics"].update(
+                account_ev=ratio * c["replay"]["ev"],
+                account_loss=ratio * c["replay"]["stop_loss"],
+            )
+
+
+def run(client, at, focus=()):
+    client.context()
+    ms, common = markets(client, at)
+    picks = candidates(ms, focus)
+    rows = []
+    btc = {}
+    baselines = {}
+    for v, s in picks:
+        print("Research", v, s, flush=True)
+        try:
+            if v not in baselines:
+                baselines[v] = datasets(client, v, "BTC", at)
+            c = prepare(client, v, s, ms, at, btc, baselines[v])
+        except Exception as e:
+            c = {
+                "market": v + ":" + s,
+                "bias": "WAIT",
+                "metrics": {},
+                "errors": ["benchmark:" + str(e)[:70]],
+            }
+        if v == "b" and s == "BTC":
+            btc = c
+        enrich(c, client, at)
+        rows.append(c)
+    if not btc:
+        btc = {"bias": "WAIT"}
+    for c in rows:
+        if not btc.get("replay") or not btc["replay"]["minute_replay"]:
+            c["errors"].append("BTC 검증 불가")
+        audit(c, btc, common)
+    rows.sort(
+        key=lambda c: (c["decision"] == "PASS", c.get("replay", {}).get("ev", -100)),
+        reverse=True,
+    )
+    recs = [c["market"] for c in rows if c["decision"] == "PASS"]
+    summary = (
+        "관망 · 추천 기준 통과 종목 없음"
+        if not recs
+        else "조건 충족 · " + ", ".join(recs)
+    )
+    if not rows or not btc.get("replay"):
+        summary = "보류 · 시장 데이터 또는 BTC 분석 불완전"
+    return clean(
+        dict(
+            version=VER,
+            as_of=iso(at),
+            kst=kst(at),
+            summary=summary,
+            btc_direction=btc["bias"],
+            coverage={
+                "universe": {v: len(w) for v, w in ms.items()},
+                "analyzed": len(rows),
+                "requests": client.requests,
+                "failures": client.errors,
+            },
+            market_context=common,
+            candidates=rows,
+            recommendations=recs,
+            error=not rows or not btc.get("replay"),
+            execution="manual_only",
+        )
+    )
+
+
+def render(report):
+    lines = [
+        "# " + report["summary"],
+        report["kst"] + " KST · 분석 전용 · 자동주문 없음",
+        "",
+        "|종목|판정|유사 사례|순기대수익률¹|미확인 항목 수|",
+        "|---|---|---:|---:|---:|",
+    ]
+    for c in report["candidates"]:
+        r = c.get("replay", {})
+        ev = "{:+.3%}".format(r["ev"]) if r else "—"
+        count = sum(len(k["missing"]) for k in c["checklist"].values())
+        lines.append(f"|{c['market']}|{c['decision']}|{r.get('n', 0)}|{ev}|{count}|")
+    lines += [
+        "",
+        "¹ 24시간 명목금액 기준 모의 손익. 보류 종목은 검증 전 가설이며 주문 신호가 아닙니다.",
+    ]
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    client = Client()
+    now = int(time.time() * 1000)
+    focus = list(
+        dict.fromkeys(
+            s
+            for s in os.getenv("FOCUS", "").upper().split(",")
+            if re.fullmatch("[A-Z0-9]{1,20}", s)
+        )
+    )[:3]
+    try:
+        report = run(client, now, focus)
+    except Exception as e:
+        report = dict(
+            version=VER,
+            as_of=iso(now),
+            kst=kst(now),
+            summary="보류 · 분석 실패",
+            error=type(e).__name__,
+            candidates=[],
+            recommendations=[],
+            coverage={"failures": client.errors},
+        )
+        print("Failure", type(e).__name__, getattr(e, "code", None), flush=True)
+    if not report["error"]:
+        report["markdown"] = render_private(report)
+    receipt = client.post(op="store", report=report)
+    print(
+        receipt["run_id"], report["summary"], report["coverage"]["failures"], flush=True
+    )
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fp:
+            fp.write(render(report))
+    if report["error"]:
+        raise SystemExit(1)

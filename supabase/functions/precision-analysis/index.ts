@@ -1,0 +1,102 @@
+// Only a main-branch analysis job can read public market data or append reports.
+// Never accept an arbitrary URL, SQL, exchange credential or order instruction.
+import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
+const issuer = 'https://token.actions.githubusercontent.com'
+const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'))
+const repo = 'sanbital/Trading-booooo'
+const version = 'precision-1.0.0'
+const out = (x: unknown,status=200) => Response.json(x,{status,headers:{'cache-control':'no-store'}})
+async function db(path:string, body?:unknown) {
+  const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  const response = await fetch(Deno.env.get('SUPABASE_URL')+'/rest/v1/'+path,{
+    method:body?'POST':'GET',redirect:'error',headers:{apikey:secret,Authorization:'Bearer '+secret,
+    'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(12000)})
+  if(!response.ok)throw Error('db-'+response.status)
+  return body?true:response.json()
+}
+const U='https://api.upbit.com/v1/', F='https://fapi.binance.com/fapi/v1/'
+const fixed:Record<string,string>={
+  b_all:F+'ticker/24hr',b_info:F+'exchangeInfo',u_all:U+'ticker/all?quote_currencies=KRW',
+  u_info:U+'market/all?is_details=true', fear:'https://api.alternative.me/fng/',
+  global:'https://api.coingecko.com/api/v3/global',trending:'https://api.coingecko.com/api/v3/search/trending',
+  nq:'https://query1.finance.yahoo.com/v8/finance/chart/NQ%3DF?interval=1d&range=5d',
+  dxy:'https://query1.finance.yahoo.com/v8/finance/chart/DX-Y.NYB?interval=1d&range=5d',
+  calendar:'https://nfs.faireconomy.media/ff_calendar_thisweek.json',
+  sectors:'https://api.coingecko.com/api/v3/coins/categories'
+}
+const ratios:Record<string,string> = {oi:'openInterestHist',ratio:'globalLongShortAccountRatio',
+ top:'topLongShortAccountRatio',pos:'topLongShortPositionRatio',taker:'takerlongshortRatio'}
+function url([key,s,frame,end,n]:[string,string,string,number,number]) {
+ if(Object.hasOwn(fixed,key))return fixed[key]
+ if(!/^[A-Z0-9]{1,24}$/.test(s))throw Error('market')
+ const symbol=s+'USDT'
+ if(key==='depth')return F+'depth?symbol='+symbol+'&limit=100'
+ if(key==='book')return U+'orderbook?markets=KRW-'+s
+ if(key==='spot')return 'https://api.binance.com/api/v3/ticker/price?symbol='+symbol
+ if(key==='funding')return F+'fundingRate?symbol='+symbol+'&limit=500'+(end?'&endTime='+Number(end):'')
+ if(Object.hasOwn(ratios,key))return 'https://fapi.binance.com/futures/data/'+ratios[key]+'?symbol='+symbol+'&period=1h&limit=30'
+ if(!Number.isSafeInteger(end)||end<1500000000000||!Number.isSafeInteger(n)||n<1||n>1500||
+   !['1m','5m','15m','1h','4h','1d'].includes(frame))throw Error('range')
+ if(key==='b')return F+'klines?symbol='+symbol+'&interval='+frame+'&limit='+n+'&endTime='+(end-1)
+ if(key==='u'&&n<=200){
+   const kind=frame==='1d'?'days':'minutes/'+(frame==='4h'?240:frame==='1h'?60:parseInt(frame))
+   return U+'candles/'+kind+'?market=KRW-'+s+'&count='+n+'&to='+encodeURIComponent(new Date(end).toISOString())
+ }
+ throw Error('invalid')
+}
+async function market(q:Parameters<typeof url>[0]){
+ try{
+  const r=await fetch(url(q),{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json'}})
+  if(!r.ok){await r.body?.cancel();return {error:r.status}}
+  const x=await r.json()
+  if(q[0]==='b')return x.map((v:any[])=>[v[0],+v[1],+v[2],+v[3],+v[4],+v[5],+v[7],+v[9]])
+  if(q[0]==='u')return x.reverse().map((v:any)=>[Date.parse(v.candle_date_time_utc+'Z'),v.opening_price,v.high_price,v.low_price,v.trade_price,v.candle_acc_trade_volume,v.candle_acc_trade_price,null])
+  if(q[0]==='b_info')return x.symbols.filter((a:any)=>a.status==='TRADING'&&a.contractType==='PERPETUAL'&&a.quoteAsset==='USDT').map((a:any)=>[a.symbol,a.filters])
+  if(q[0]==='sectors')return x.slice(0,30).map((a:any)=>[a.name,a.market_cap_change_24h,a.volume_24h])
+  return x
+ }catch{return {error:'source_unavailable'}}
+}
+Deno.serve(async req=>{
+ if(req.method!=='POST')return out({},405)
+ let identity
+ try{
+  const {payload:p}=await jwtVerify(req.headers.get('x-precision-id')||'',keys,{
+   issuer,audience:'precision-analysis-v1',algorithms:['RS256'],clockTolerance:15})
+  if(p.repository!==repo || String(p.repository_id)!=='1305483278'||p.ref!=='refs/heads/main'||
+     p.workflow_ref!==repo+'/.github/workflows/precision-analysis.yml@refs/heads/main'||
+     !['schedule','workflow_dispatch'].includes(String(p.event_name))||!p.run_id||!p.sha)throw Error()
+  identity=p
+ }catch{return out({error:'identity'},401)}
+ try{
+  const body=await req.json()
+  if(body.op==='data'&&Array.isArray(body.queries)&&body.queries.length>0&&body.queries.length<=6)
+    return out(await Promise.all(body.queries.map(market)))
+  if(body.op==='context'){
+   const [policy,extra]=await Promise.all([db('precision_policies?version=eq.'+version+'&select=policy'),
+    db('precision_evidence?observed_at=lte.now&valid_until=gt.now&order=observed_at.asc')])
+   return out({policy:policy[0].policy,extra})
+  }
+  if(body.op==='store'){
+   const report=body.report
+   if(!report || report.version!==version || !Array.isArray(report.candidates) ||
+      !Array.isArray(report.recommendations) || JSON.stringify(report).length>3500000) return out({},400)
+   const policy=(await db('precision_policies?version=eq.'+version+'&select=policy'))[0].policy
+   const at=Date.parse(report.as_of)
+   if(!Number.isFinite(at)||at>Date.now()+60000||Date.now()-at>3900000)return out({error:'stale'},400)
+   const approved=report.candidates.filter((c:any)=>c.decision==='PASS')
+   for(const c of approved){
+    const t=policy.thresholds, s=c.replay
+    if(!Object.keys(policy.checklist).every(k=>['완료','해당 없음'].includes(c.checklist?.[k]?.state)&&c.checklist[k].missing.length===0)
+      || !s || !(s.n>=t.minimum_cases&&s.ev>0&&s.conditional_ev>0&&s.tp_given_fill[0]>=t.min_tp1_given_fill&&
+         s.direct_stop_given_fill<=t.max_direct_stop_given_fill&&s.holdout>0&&s.stable===true&&
+         c.plan.rr>=t.min_reward_risk&&c.plan.confluence.length>=t.min_independent_reasons))return out({error:'gate'},422)
+   }
+   if(JSON.stringify(report.recommendations)!==JSON.stringify(approved.map((c:any)=>c.market)))return out({},422)
+   const run_id=identity.run_id+'-'+identity.run_attempt
+   await db('precision_runs',{run_id,policy_version:version,code_sha:identity.sha,as_of:report.as_of,
+    valid_until:new Date(at+3900000).toISOString(),status:report.error?'ERROR':approved.length?'PASS':'HOLD',report})
+   return out({run_id})
+  }
+  return out({},400)
+ }catch(e){return out({error:String(e).match(/db-\d+/)?.[0]||'invalid_response'},502)}
+})
