@@ -1,0 +1,35 @@
+name: Precision market research (no trading)
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+    inputs:
+      focus:
+        description: Optional comma-separated base symbols for additional research
+        required: false
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: precision-research-only
+  cancel-in-progress: false
+jobs:
+  analyze:
+    if: github.repository == 'sanbital/Trading-booooo' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install numerical packages
+        run: python3 -m pip install --only-binary=:all: numpy==2.2.6 pandas==2.2.3
+      - name: Test gates and replay
+        working-directory: research/precision
+        run: python3 -m unittest -v
+      - name: Scan, verify and archive
+        working-directory: research/precision
+        env:
+          FOCUS: ${{ inputs.focus }}
+        run: python3 -u main.py

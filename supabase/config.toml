@@ -28,3 +28,7 @@ verify_jwt = false
 
 [functions.deepseek-temporal-shadow]
 verify_jwt = false
+
+# This endpoint verifies the GitHub Actions OIDC issuer, audience, workflow and main ref.
+[functions.precision-analysis]
+verify_jwt = false
