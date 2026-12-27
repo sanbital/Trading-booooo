@@ -37,7 +37,7 @@ def audit(c, btc, common):
     data.update(
         {
             "btc_direction": btc.get("bias"),
-            "btc_paths": btc.get("replay", {}).get("horizons"),
+            "btc_paths": (btc.get("replay") or btc.get("benchmark") or {}).get("horizons"),
             "sample": r.get("n"),
             "tp_probabilities": r.get("tp_given_fill"),
             "direct_stop": r.get("direct_stop_given_fill"),

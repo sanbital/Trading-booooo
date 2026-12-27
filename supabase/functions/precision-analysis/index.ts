@@ -77,6 +77,16 @@ Deno.serve(async req=>{
   if(body.op==='risk')return out(await risk(body.scenario))
   if(body.op==='data'&&Array.isArray(body.queries)&&body.queries.length>0&&body.queries.length<=6)
     return out(await Promise.all(body.queries.map(market)))
+  if(body.op==='snapshot'){
+   if(!/^[0-9]+-[0-9]+$/.test(body.source)||!/^[A-Z0-9]{1,20}$/.test(body.symbol)||body.symbol==='BTC')
+    return out({error:'invalid source'},400)
+   const [old]=await db('precision_runs?select=report&status=eq.ERROR&policy_version=eq.'+version+
+     '&valid_until=gt.now&run_id=eq.'+encodeURIComponent(body.source))
+   if(!old)return out({error:'snapshot unavailable'},404)
+   const rows=old.report.candidates.filter((c:any)=>['b:BTC','b:'+body.symbol].includes(c.market))
+   if(rows.length!==2)return out({error:'snapshot incomplete'},422)
+   return out({...old.report,candidates:rows})
+  }
   if(body.op==='context'){
    const [policy,extra]=await Promise.all([db('precision_policies?version=eq.'+version+'&select=policy'),
     db('precision_evidence?observed_at=lte.now&valid_until=gt.now&order=observed_at.asc')])

@@ -2656,7 +2656,14 @@ async function claimManualOrder(command) {
   } catch {
     throw Object.assign(Error('MANUAL_CLAIM_UNAVAILABLE'), { status: 503 });
   }
-  if (!response.ok) throw Object.assign(Error('MANUAL_CLAIM_UNAVAILABLE'), { status: 503 });
+  if (!response.ok) {
+    const {message} = await response.json().catch(() => ({}));
+    const known = ['STOP_STRUCTURE_UNVERIFIED','STOP_ORIGIN_UNVERIFIED','STOP_CHANGE_NOT_APPROVED',
+      'STOP_WIDENING_DISABLED','STOP_STRUCTURE_UNCHANGED','STOP_ORDER_ID_MISMATCH'];
+    const code = known.includes(message) ? message : 'MANUAL_CLAIM_UNAVAILABLE';
+    throw Object.assign(Error(code), {status: known.includes(message) ? 409 : 503,
+      code, submissionPhase:'PRE_SEND', exchangeSubmissionAttempted:false});
+  }
   const claimed = await response.json();
   if (cancel && claimed?.entry && Array.isArray(claimed.profits)) return claimed;
   if (claimed !== true) throw Object.assign(Error('MANUAL_CLAIM_REFUSED'), { status: 409 });

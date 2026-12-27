@@ -391,22 +391,7 @@ def summarize(cases, cut, paths, missing, p, fees):
     }
     if not np.isclose(sum(r["contribution"] for r in scenarios.values()), net.mean()):
         raise ValueError("EV mismatch")
-    horizons = {}
-    for minutes, values in zip(POLICY["horizons_minutes"], paths.T):
-        valid = values[np.isfinite(values)]
-        if not len(valid):
-            continue
-        # Fixed round-trip cost band, chosen before classification.
-        band = fees[0] + fees[1] + fees[2]
-        horizons[minutes] = dict(
-            n=len(valid),
-            up=mean(valid > band),
-            flat=mean(abs(valid) <= band),
-            down=mean(valid < -band),
-            q25=np.quantile(valid, 0.25),
-            median=med(valid),
-            q75=np.quantile(valid, 0.75),
-        )
+    horizons = directional_stats(paths, fees)
     sizes = {j: mean(net[:cut][:j]) for j in [20, 30, 50, 70] if cut >= j}
     train = mean(net[:cut])
     hold = mean(net[cut:])
@@ -473,3 +458,48 @@ def summarize(cases, cut, paths, missing, p, fees):
         horizons=horizons,
         cases=cases,
     )
+
+
+def directional_stats(paths, fees):
+    horizons = {}
+    for minutes, values in zip(POLICY["horizons_minutes"], paths.T):
+        valid = values[np.isfinite(values)]
+        if not len(valid):
+            continue
+        # Fixed round-trip cost band, chosen before classification.
+        band = fees[0] + fees[1] + fees[2]
+        horizons[minutes] = dict(
+            n=len(valid),
+            up=float(np.mean(valid > band)),
+            flat=float(np.mean(abs(valid) <= band)),
+            down=float(np.mean(valid < -band)),
+            q25=np.quantile(valid, 0.25),
+            median=float(np.median(valid)),
+            q75=np.quantile(valid, 0.75),
+        )
+    return horizons
+
+
+def benchmark_paths(client, d, ids, cut, slippage):
+    """Price direction without a hypothetical entry. Never produce trade outcomes."""
+    if (cut < POLICY["thresholds"]["minimum_cases"] or len(ids)-cut < 10
+            or not np.isfinite(slippage) or slippage < 0):
+        raise ValueError("benchmark_sample")
+    times = [int(d.t.iloc[i]) + HOUR for i in ids]
+    groups = client.data([["b", "BTC", "1m", t + HOUR, 60] for t in times])
+    paths = []
+    for i, t, rows in zip(ids, times, groups, strict=True):
+        z = np.asarray(rows, dtype=float)
+        w = d.iloc[i + 1:i + 49]
+        if (len(w) != 48 or not np.array_equal(w.t, t + HOUR*np.arange(48))
+                or z.shape != (60, 8) or not np.array_equal(z[:, 0], t + M*np.arange(60))
+                or not np.isfinite(z[:, :5]).all() or not (z[:, 1:5] > 0).all()
+                or not np.allclose([z[0, 1], z[:, 2].max(), z[:, 3].min(), z[-1, 4]],
+                                    w.iloc[0][["o", "h", "l", "c"]], rtol=1e-10, atol=1e-9)):
+            raise ValueError("benchmark_gap")
+        prices = [z[14, 4]] + [w.c.iloc[k//60-1] for k in POLICY["horizons_minutes"][1:]]
+        paths.append(np.array(prices) / d.c.iloc[i] - 1)
+    if not np.isfinite(paths).all():
+        raise ValueError("benchmark_prices")
+    stats = directional_stats(np.asarray(paths), (.0002, .0005, max(.0001, slippage)))
+    return dict(n=len(ids), minute_replay=True, horizons=stats, observations=times)

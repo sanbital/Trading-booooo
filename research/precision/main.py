@@ -8,7 +8,7 @@ from gates import audit
 from sources import Feeds, aggressive, add_risk
 from markets import markets, candidates, flow
 from technical import analyze, relative
-from strategy import plan, near, simulate
+from strategy import plan, near, simulate, benchmark_paths
 from stop_policy import adverse_sample
 
 VER = POLICY["version"]
@@ -87,7 +87,12 @@ def prepare(client, v, s, ms, at, btc, bench):
         # Use only the training period to choose a direction. A countertrend
         # hypothesis is retained as research and cannot pass the alignment gate.
         side = "LONG" if v == "u" or edge > 0 else "SHORT"
-        p = plan(f, v, ref["tick"], side, live, adverse_sample(d, ids[:cut], side))
+        try:
+            p = plan(f, v, ref["tick"], side, live, adverse_sample(d, ids[:cut], side))
+        except ValueError as exc:
+            if v == "b" and s == "BTC" and str(exc) == "고정 손절 안쪽 진입 근거 부족":
+                c["benchmark"] = benchmark_paths(client, d, ids, cut, m["slippage"])
+            raise
         c["plan"] = p
         p["valid_until"] = kst(at + 65 * M)
         if side != c["bias"]:
@@ -211,13 +216,16 @@ def run(client, at, focus=()):
         rows.append(c)
     if not btc:
         btc = {"bias": "WAIT"}
+    reference = btc.get("replay") or btc.get("benchmark")
     for c in rows:
         try:
             add_risk(c, client)
         except Exception as ex:
             client.errors["risk/" + c["market"]] = type(ex).__name__
-        if not btc.get("replay") or not btc["replay"].get("minute_replay"):
+        if not reference or not reference.get("minute_replay"):
             c["errors"].append("BTC 검증 불가")
+        if btc.get("benchmark"):
+            c["errors"].append("BTC 기준 경로만 확인 · 진입 보류")
         audit(c, btc, common)
     rows.sort(
         key=lambda c: (c["decision"] == "PASS", c.get("replay", {}).get("ev", -100)),
@@ -229,7 +237,9 @@ def run(client, at, focus=()):
         if not recs
         else "조건 충족 · " + ", ".join(recs)
     )
-    if not rows or not btc.get("replay"):
+    if btc.get("benchmark"):
+        summary = "보류 · BTC 방향 검증 완료, 유효한 BTC 진입 구간 없음"
+    if not rows or not reference:
         summary = "보류 · 시장 데이터 또는 BTC 분석 불완전"
     return clean(
         dict(
@@ -248,7 +258,7 @@ def run(client, at, focus=()):
             candidates=rows,
             recommendations=recs,
             collection_version="2",
-            error=not rows or not btc.get("replay"),
+            error=not rows or not reference,
             execution="manual_only",
         )
     )
@@ -286,7 +296,12 @@ if __name__ == "__main__":
         )
     )[:maximum]
     try:
-        report = run(client, now, focus)
+        source = os.getenv("RECHECK_RUN")
+        if source:
+            from revalidate import replay_snapshot
+            report = replay_snapshot(client, source, focus, datasets)
+        else:
+            report = run(client, now, focus)
     except Exception as e:
         report = dict(
             version=VER,

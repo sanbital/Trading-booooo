@@ -9,6 +9,10 @@ on:
         required: false
         type: boolean
         default: false
+      recheck_run:
+        description: Optional unexpired archive ID for one-market BTC benchmark revalidation
+        required: false
+        type: string
       focus:
         description: Optional comma-separated base symbols for additional research
         required: false
@@ -43,5 +47,6 @@ jobs:
         working-directory: research/precision
         env:
           FUTURES_ONLY: ${{ inputs.futures_only }}
+          RECHECK_RUN: ${{ inputs.recheck_run }}
           FOCUS: ${{ inputs.focus }}
         run: python3 -u main.py
