@@ -66,7 +66,7 @@ class ReplayTests(unittest.TestCase):
     def test_missing_is_not_success(self):
         c = {"market": "b:BTC", "errors": []}
         audit(c, {}, {})
-        self.assertEqual(len(c["checklist"]), 25)
+        self.assertEqual(len(c["checklist"]), 26)
         self.assertEqual(c["decision"], "HOLD")
         self.assertTrue(c["checklist"]["20_순기대수익"]["missing"])
         self.assertEqual(clean(np.nan), None)
@@ -93,7 +93,7 @@ class OmissionTests(unittest.TestCase):
         from copy import deepcopy
 
         keys = [k for fields in POLICY["checklist"].values() for k in fields]
-        self.assertEqual(len(keys), 150)
+        self.assertEqual(len(keys), 152)
         core = {
             k: 1 for name, fields in POLICY["checklist"].items()
             if 4 <= int(name[:2]) <= 10 for k in fields
@@ -132,6 +132,10 @@ class OmissionTests(unittest.TestCase):
         from scenarios import describe
         replay_data["scenario"]=describe({"UUUU":70},{"DDDD":30})
         bench["replay"].update(n=100,scenario=deepcopy(replay_data["scenario"]))
+        from test_integrated import install_proof
+        bench["market"]="b:BTC"
+        for item in (base,bench):
+            install_proof(item)
         audit(base, bench, {})
         self.assertEqual(base["decision"], "PASS", base["blockers"])
         for owner in ("asset", "btc"):
@@ -146,6 +150,8 @@ class OmissionTests(unittest.TestCase):
                 c, btc = deepcopy((base, bench))
                 if key == "btc_direction":
                     del btc["bias"]
+                elif key in ("integrated_history","btc_integrated_history"):
+                    del (btc if key=="btc_integrated_history" else c)["metrics"]["integrated"]
                 elif key=="btc_scenario":
                     del btc["replay"]["scenario"]
                 elif key == "btc_paths":

@@ -22,6 +22,10 @@ def render_private(report):
     out += ["", "보류 수치는 진단용입니다. 진입 지시가 아닙니다.", ""]
     for c in sorted(report["candidates"], key=lambda c: c["market"] != "b:BTC"):
         out += ["## " + c["market"] + " · " + c["decision"], ", ".join(c["blockers"])]
+        proof=c.get("metrics",{}).get("integrated",{})
+        out.append(f"통합 비교 · 조회 {proof.get('seen',0)}건 · 학습 {proof.get('train',0)}건 · 최근 {proof.get('holdout',0)}건")
+        if proof.get("missing"):
+            out.append("누락 및 판별 유보 · "+", ".join(proof["missing"]))
         out.append("### 엘리엇 파동 · 확정봉 기준 가설")
         for tf, frame in c.get("frames", {}).items():
             wave = frame.get("elliott") or {}
