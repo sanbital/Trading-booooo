@@ -52,11 +52,26 @@ function verifyGuard(g,a){
     a.workingType===g.workingType && +a.triggerPrice===g.triggerPrice && +a.quantity===g.quantity &&
     (g.positionSide==='LONG'||yes(a.reduceOnly)),'protection');
 }
-export async function execute(io,t,e,qty) {
-  const cmd={manual_order:true,action:'create_order',exchange:'binance_futures',leverage:e.leverage,
+function command(t,e,qty) {
+  return {manual_order:true,action:'create_order',exchange:'binance_futures',leverage:e.leverage,
     order:{identifier,market:t.symbol,side:'BUY',position_side:'LONG',position_effect:'OPEN',
-      type:'LIMIT',time_in_force:'FOK',price:t.price,quantity:qty,stop_price:t.stop,
+      type:'LIMIT',time_in_force:'GTC',price:t.price,quantity:qty,stop_price:t.stop,
       target:t.profit,source:e.algoId}};
+}
+
+function orderState(o,t,e,qty){
+  check(o.symbol===t.symbol && o.clientOrderId===identifier && +o.orderId>0 &&
+    o.side==='BUY' && o.positionSide===(e.side==='SHORT'?'LONG':'BOTH') &&
+    o.type==='LIMIT' && o.timeInForce==='GTC' && +o.price===t.price &&
+    +o.origQty===qty && +o.executedQty>=0 && +o.executedQty<=qty,'uncertain');
+  if(o.status==='FILLED' && +o.executedQty===qty)return 'filled';
+  if(o.status==='NEW' && +o.executedQty===0)return 'resting';
+  if(o.status==='PARTIALLY_FILLED' && +o.executedQty>0 && +o.executedQty<qty)return 'partial';
+  if(['CANCELED','EXPIRED','EXPIRED_IN_MATCH'].includes(o.status))return +o.executedQty?'partial_closed':'unfilled';
+  check(false,'uncertain');
+}
+export async function execute(io,t,e,qty) {
+  const cmd=command(t,e,qty);
   await io.claim(cmd);
   return io.run(cmd,async()=>{
     const guards=[guard(t,e,qty,true),guard(t,e,qty,false)];
@@ -72,14 +87,16 @@ export async function execute(io,t,e,qty) {
       check(fresh>=qty && Date.now()<t.until,'changed');
       sent=true;
       const result=await io.request('POST',api+'order',{symbol:t.symbol,side:'BUY',type:'LIMIT',
-        timeInForce:'FOK',price:t.price,quantity:qty,positionSide:guards[0].positionSide,
+        timeInForce:'GTC',price:t.price,quantity:qty,positionSide:guards[0].positionSide,
         newClientOrderId:identifier,newOrderRespType:'RESULT'});
-      check(result.clientOrderId===identifier && result.symbol===t.symbol,'uncertain');
-      if(result.status==='EXPIRED' && +result.executedQty===0){sent=false;return {state:'unfilled'}}
-      check(result.status==='FILLED' && +result.executedQty===qty,'uncertain');
-      const active=await io.get('openAlgoOrders',{symbol:t.symbol});
-      for(const g of guards)verifyGuard(g,active.find(a=>a.clientAlgoId===g.clientAlgoId));
-      return {state:'filled',evidence:{...e,qtyLong:qty,order:String(result.orderId)}};
+      const state=orderState(result,t,e,qty);
+      if(state==='unfilled'){sent=false;return {state}}
+      const evidence={...e,qtyLong:qty,order:String(result.orderId),executed:+result.executedQty};
+      if(state==='filled'){
+        const active=await io.get('openAlgoOrders',{symbol:t.symbol});
+        for(const g of guards)verifyGuard(g,active.find(a=>a.clientAlgoId===g.clientAlgoId));
+      }
+      return {state,evidence};
     } finally {
       // A lost entry response may conceal a fill. Never remove its protection or resend.
       if(!sent) for(const g of confirmed.reverse()){
@@ -100,19 +117,48 @@ async function ready(io,t,e,guards=[]) {
   check(orders.length===0 && algos.every(a=>guards.some(g=>g.clientAlgoId===a.clientAlgoId) ||
     (a.side==='BUY' && (yes(a.reduceOnly)||yes(a.closePosition)||a.positionSide==='SHORT'))),'conflict');
   for(const g of guards)verifyGuard(g,algos.find(a=>a.clientAlgoId===g.clientAlgoId));
-  check(+quote.bidPrice>t.stop && +quote.askPrice<=t.price && +quote.askPrice>=+quote.bidPrice,'quote');
+  check(+quote.bidPrice>t.stop && +quote.askPrice>=+quote.bidPrice,'quote');
   return size(t,e,account,config.find(x=>x.symbol===symbol),fees,info,+mark.markPrice);
+}
+// Once accepted the exchange owns the GTC order. Never resubmit or expire it
+// on a timer. Watch its unfilled remainder for loss of native protection.
+export async function follow(io,row){
+  const {terms:t,evidence:e,state}=row;
+  const symbol=t.symbol,orderId=e.order,qty=e.qtyLong;
+  const o=await io.get('order',{symbol,orderId});
+  check(String(o.orderId)===orderId,'identity');
+  const next=orderState(o,t,e,qty);
+  const evidence={...e,executed:+o.executedQty};
+  if(['resting','partial'].includes(next)){
+    const active=await io.get('openAlgoOrders',{symbol});
+    check(Array.isArray(active),'snapshot');
+    for(const g of [guard(t,e,qty,true),guard(t,e,qty,false)]){
+      try{verifyGuard(g,active.find(a=>a.clientAlgoId===g.clientAlgoId))}
+      catch{
+        // Only this entry's remainder. Never sell a partial fill or cancel its exits.
+        await io.run(command(t,e,qty),async()=>{
+          const r=await io.request('DELETE',api+'order',{symbol,orderId,origClientOrderId:identifier});
+          check(String(r.orderId)===orderId && r.status==='CANCELED','cleanup');
+          evidence.executed=+r.executedQty;
+        });
+        return io.save(state,{state:'review',detail:'protection_lost_remainder_cancelled',evidence});
+      }
+    }
+  }
+  if(next!==state || evidence.executed!==e.executed || Date.now()-Date.parse(row.updated_at)>30000)
+    await io.save(state,{state:next,evidence,detail:'gtc_checked'});
 }
 export async function step(io,row){
   const {state,terms:t,evidence:e}=row;
   check(validTerms(t),'terms');
+  if(['resting','partial'].includes(state))return follow(io,row);
   if(Date.now()>=t.until)return io.save(state,{state:'expired'});
   const {symbol}=t;
   if(state==='inspect'){
     const evidence=bind(t,await io.account(),await io.get('openAlgoOrders',{symbol}));
     return io.save(state,{state:'ready',evidence});
   }
-  if(state!=='armed')return;
+  if(state!=='gtc_armed')return;
   const a=await io.get('algoOrder',{algoId:e.algoId});
   check(String(a.algoId)===e.algoId && a.clientAlgoId===e.client && a.symbol===symbol &&
     a.side==='BUY' && +a.triggerPrice===t.price,'identity');
@@ -129,12 +175,8 @@ export async function step(io,row){
   const o=await io.get('order',{symbol,orderId:a.actualOrderId});
   if(o.status==='PARTIALLY_FILLED'||o.status==='NEW')return;
   check(sourceFilled(e,a,o,symbol),'fill');
-  // Do not reopen on a later unrelated dip after a stale or missed transition.
-  check(+o.updateTime>0 && Math.abs(Date.now()-o.updateTime)<60000,'stale_fill');
-  const quote=await io.public('ticker/bookTicker',{symbol});
-  if(+quote.askPrice>t.price)return;
   const qty=await ready(io,t,e);
-  if(!await io.save('armed',{state:'committed',detail:null}))return;
+  if(!await io.save('gtc_armed',{state:'committed',detail:null}))return;
   try{
     const result=await execute(io,t,e,qty);
     await io.save('committed',result);
@@ -158,7 +200,7 @@ export function startTransition(db,services){
     let row;
     try{
       row=await access();
-      if(!row || !['inspect','ready','armed'].includes(row.state))return;
+      if(!row || !['inspect','ready','gtc_armed','resting','partial'].includes(row.state))return;
       await step(io,row);
     }catch(err){
       if(row && err.reason && err.reason!=='quote'){
@@ -167,8 +209,8 @@ export function startTransition(db,services){
         try{await access(row.state,{detail:'read_retry'})}catch{}
       }
     }
-    if(!stopped && Date.now()<Date.parse('2026-12-29T14:01Z'))timer=setTimeout(poll,2500);
+    if(!stopped)timer=setTimeout(poll,2500);
   }
-  if(Date.now()<Date.parse('2026-12-29T14:00Z'))void poll();
+  void poll();
   return ()=>{stopped=true;clearTimeout(timer)};
 }
