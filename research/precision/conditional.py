@@ -7,14 +7,18 @@ from client import clean, np
 from freeze import digest
 
 CLASSES = ("up", "down", "unresolved", "ambiguous")
-TF = ("1m", "5m", "15m", "1h", "4h", "1d")
+from candle_route import CORE as TF
 
 
 def level(frames, side):
     base = frames["15m"]["close"]
     pool = []
+    projection = waves(frames)
     for tf in TF:
         f = frames[tf]
+        wave = projection[tf]
+        if wave["state"] == "pending":
+            pool.extend((wave[key],tf,"wave") for key in ("invalid","target"))
         for kind, values in {
             "structure": [f[side]],
             "volume": [f["poc"], f["val"], f["vah"], *f["hvn"]],
@@ -28,7 +32,7 @@ def level(frames, side):
             continue
         near = [v for v in pool if abs(v[0] / p - 1) <= 0.001]
         n = len({k for _, _, k in near})
-        if n >= 2:
+        if n >= 2 and any(k in ("fib","structure") for _,_,k in near):
             picks.append(
                 (-n, -len({tf for _, tf, _ in near}), abs(p / base - 1), p, near)
             )

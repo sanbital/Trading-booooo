@@ -15,6 +15,7 @@ from freeze import choose, digest
 from integrated import TECH, technical_values
 from technical import analyze
 
+CORE = ("15m", "1h", "4h", "1d")
 DAY = 24 * HOUR
 N = 360
 STEP = 2 * DAY
@@ -58,9 +59,9 @@ def chunk(job):
 
 
 def load(at, client=None):
-    jobs = [("1m", at - i * DAY, 250) for i in range(2 * N + 1)]
+    jobs = [("1m", at, 250), ("5m", at, 250)]
     for tf, step in STEPS.items():
-        if tf == "1m":
+        if tf not in CORE:
             continue
         end = at // step * step
         count = N * STEP // step + (500 if tf == "15m" else 250)
@@ -84,9 +85,10 @@ def load(at, client=None):
     }
 
 
-def features(data, at):
+def features(data, at, frames_used=CORE):
     frames = {}
-    for tf, step in STEPS.items():
+    for tf in frames_used:
+        step=STEPS[tf]
         d = data[tf]
         end = at // step * step
         pos = d.t.searchsorted(end)
@@ -141,7 +143,7 @@ def checkpoints(at):
     midnight = (at + 9 * HOUR) // DAY * DAY - 9 * HOUR
     return [
         (midnight + h * HOUR - at) // M
-        for h in (23, 33, 45)
+        for h in (23, 33, 47)
         if midnight + h * HOUR > at
     ]
 
@@ -170,7 +172,7 @@ def replay(data, at):
     minutes = checkpoints(at)
     (train, recent), skipped = peers(data, at, groups(current))
     result = {
-        "rule": "candle-route-1",
+        "rule": "fractal-first-1",
         "market": "b:BTC",
         "at": at,
         "minutes": minutes,
@@ -222,11 +224,16 @@ def archive(report, client, at):
     anchor = at // (15 * M) * (15 * M)
     from wave_audit import build, trailing, get_paths
     from conditional import validate
+    from traded_profile import verify, read_tape, gate, render
     data=load(anchor,client)
     route=replay(data,anchor)
+    route["aux_frames"]=features(data,anchor,("1m","5m"))
     paths=list(get_paths(route,client))
     report["wave_audit"]=build(route,data,client,paths)
     report["conditional"]=validate(route,data,paths)
+    check = verify(route,report["conditional"]["payload"],read_tape(client,anchor))
+    report["fractal_first"]=dict(payload=check,checksum=digest(check))
+    gate(report["wave_audit"],check)
     report["wave_actuals"]=trailing(client,anchor)
     btc = next((x for x in report["candidates"] if x["market"] == "b:BTC"), {})
     fields = [
@@ -249,17 +256,9 @@ def archive(report, client, at):
         "checksum": digest(route),
         "auxiliary": aux,
     }
-    report["markdown"] += (
-        "\n\n### BTC 봉 기반 전체 경로 · 주문과 분리\n"
-        + str(route["state"])
-        + " · "
-        + kst(anchor)
-        + " → "
-        + kst(route["target"])
-        + " KST\n"
-    )
+    report["markdown"]+="\n\n"+render(report["wave_audit"],check)+"\n"
     print(
-        "candle-route-1",
+        "fractal-first-1",
         kst(anchor),
         route["state"],
         len(route["train_peers"]),

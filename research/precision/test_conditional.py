@@ -40,6 +40,7 @@ class Tests(unittest.TestCase):
         f = {
             "close": 100,
             "support": 99,
+            "elliott": {"count":None},
             "poc": 99.01,
             "val": 95,
             "vah": 110,
@@ -73,4 +74,4 @@ class Tests(unittest.TestCase):
             taker_share=0.45,
             elliott={"count": None},
         )
-        self.assertEqual(len(vector(dict.fromkeys(TF, f), dict(price=99, near=[]))), 55)
+        self.assertEqual(len(vector(dict.fromkeys(TF, f), dict(price=99, near=[]))), 37)

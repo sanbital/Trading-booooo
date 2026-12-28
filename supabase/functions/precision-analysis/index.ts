@@ -31,6 +31,12 @@ function url([key,s,frame,end,n]:[string,string,string,number,number]) {
  if(Object.hasOwn(fixed,key))return fixed[key]
  if(!/^[A-Z0-9]{1,24}$/.test(s))throw Error('market')
  const symbol=s+'USDT'
+ if(key==='btcTape' && s==='BTC' && Number.isSafeInteger(end) && end>0){
+   if(frame==='start' && end>Date.now()-3*3600000 && end<=Date.now()-3600000)
+     return F+'aggTrades?symbol=BTCUSDT&limit=1000&startTime='+end+'&endTime='+(end+3599999)
+   if(frame==='next')return F+'aggTrades?symbol=BTCUSDT&limit=1000&fromId='+end
+   throw Error('tape range')
+ }
  if(key==='depth')return F+'depth?symbol='+symbol+'&limit=100'
  if(key==='book')return U+'orderbook?markets=KRW-'+s
  if(key==='perpindex')return F+'premiumIndex?symbol='+symbol
@@ -53,6 +59,7 @@ async function market(q:Parameters<typeof url>[0]){
   const r=await fetch(url(q),{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json','User-Agent':'Mozilla/5.0 (compatible; MarketResearch/1.0)'}})
   if(!r.ok){await r.body?.cancel();return {error:r.status}}
   const x=await r.json()
+  if(q[0]==='btcTape')return x.map((v:any)=>[v.a,v.T,+v.p,+v.q,v.m])
   if(q[0]==='b')return x.map((v:any[])=>[v[0],+v[1],+v[2],+v[3],+v[4],+v[5],+v[7],+v[9]])
   if(q[0]==='u')return x.reverse().map((v:any)=>[Date.parse(v.candle_date_time_utc+'Z'),v.opening_price,v.high_price,v.low_price,v.trade_price,v.candle_acc_trade_volume,v.candle_acc_trade_price,null])
   if(q[0]==='taxonomy')return x.symbols.filter((a:any)=>a.status==='TRADING'&&a.contractType==='PERPETUAL'&&a.quoteAsset==='USDT').map((a:any)=>[a.symbol,a.underlyingSubType||[]])
