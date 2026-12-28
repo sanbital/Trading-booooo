@@ -66,7 +66,7 @@ class ReplayTests(unittest.TestCase):
     def test_missing_is_not_success(self):
         c = {"market": "b:BTC", "errors": []}
         audit(c, {}, {})
-        self.assertEqual(len(c["checklist"]), 24)
+        self.assertEqual(len(c["checklist"]), 25)
         self.assertEqual(c["decision"], "HOLD")
         self.assertTrue(c["checklist"]["20_순기대수익"]["missing"])
         self.assertEqual(clean(np.nan), None)
@@ -93,7 +93,7 @@ class OmissionTests(unittest.TestCase):
         from copy import deepcopy
 
         keys = [k for fields in POLICY["checklist"].values() for k in fields]
-        self.assertEqual(len(keys), 148)
+        self.assertEqual(len(keys), 150)
         core = {
             k: 1 for name, fields in POLICY["checklist"].items()
             if 4 <= int(name[:2]) <= 10 for k in fields
@@ -121,7 +121,7 @@ class OmissionTests(unittest.TestCase):
             "frames": {f: core.copy() for f in POLICY["frames"]},
             "metrics": {k: True for k in keys if k not in POLICY["frames"]
                         and k not in core and k not in plan and k not in replay_data
-                        and k not in alias and k not in ("btc_direction", "btc_paths")},
+                        and k not in alias and k not in ("btc_direction", "btc_paths", "scenario", "btc_scenario")},
             "plan": plan, "replay": replay_data,
         }
         from elliott import classify
@@ -129,6 +129,9 @@ class OmissionTests(unittest.TestCase):
             frame["elliott"] = dict(state="후보", pivots=[["a",10],["b",20],["c",15]],
                                     count=classify([10,20,15]))
         bench["frames"] = deepcopy(base["frames"])
+        from scenarios import describe
+        replay_data["scenario"]=describe({"UUUU":70},{"DDDD":30})
+        bench["replay"].update(n=100,scenario=deepcopy(replay_data["scenario"]))
         audit(base, bench, {})
         self.assertEqual(base["decision"], "PASS", base["blockers"])
         for owner in ("asset", "btc"):
@@ -143,6 +146,8 @@ class OmissionTests(unittest.TestCase):
                 c, btc = deepcopy((base, bench))
                 if key == "btc_direction":
                     del btc["bias"]
+                elif key=="btc_scenario":
+                    del btc["replay"]["scenario"]
                 elif key == "btc_paths":
                     del btc["replay"]["horizons"]
                 elif key in ("elliott","btc_elliott"):

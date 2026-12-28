@@ -1,3 +1,4 @@
+from scenarios import directional_paths
 from technical import series
 from stop_policy import structural_stop, reprice_locked
 from client import POLICY, np, pd, HOUR, M, kst
@@ -456,6 +457,7 @@ def summarize(cases, cut, paths, missing, p, fees):
         same_bar_policy="stop first; entry and TP require trade through",
         unresolved_minutes=missing,
         horizons=horizons,
+        scenario=directional_paths(paths, cut),
         cases=cases,
     )
 
@@ -502,4 +504,4 @@ def benchmark_paths(client, d, ids, cut, slippage):
     if not np.isfinite(paths).all():
         raise ValueError("benchmark_prices")
     stats = directional_stats(np.asarray(paths), (.0002, .0005, max(.0001, slippage)))
-    return dict(n=len(ids), minute_replay=True, horizons=stats, observations=times)
+    return dict(n=len(ids), minute_replay=True, horizons=stats, observations=times, scenario=directional_paths(paths, cut))

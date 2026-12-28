@@ -33,6 +33,8 @@ def render_private(report):
             out.append(f"- {tf} · {count['direction']} {count['scenario']} · 대안 {count['alternative']} "
                        f"· {ratios} · {count['reference_rule']} {count['reference']:.8g}")
         r = c.get("replay")
+        ref = r or c.get("benchmark") or {}
+        out.extend(scenario_lines(ref))
         if r:
             try:
                 out.extend(details(c, r))
@@ -46,6 +48,25 @@ def render_private(report):
         out += [""]
     return "\n".join(out)
 
+
+
+def scenario_lines(ref):
+    from scenarios import verified
+    if not verified(ref):
+        return ["전체 경로 미검증 · 경로 판단 보류"]
+    s = ref["scenario"]
+    labels = {"U":"상승", "D":"하락", "F":"횡보"}
+    route = " → ".join(labels[k] for k in s["candidate"])
+    lines = ["### 전체 경로 검증 · 예측 순위 없음",
+             f"학습 표본 비교 경로 {route} · 구간별 종가 변화, 횡보 ±0.08%"]
+    for key, label in [("all","전체"),("holdout","최근 검증")]:
+        a=s[key]
+        lines.append(f"- {label} 재현 {a['full']}/{a['n']}건 ({pct(a['frequency'])})")
+    a=s["all"]
+    for t,v in zip(s["minutes"],a["steps"]):
+        lines.append(f"- {t}분 · 개별 {v['individual']}/{a['n']} · 누적 {v['cumulative']}/{a['n']} · 조건부 {v['cumulative']}/{v['eligible']} ({pct(v['conditional'])})"
+                     if v['eligible'] else f"- {t}분 · 개별 {v['individual']}/{a['n']} · 누적 0 · 조건부 표본 없음")
+    return lines
 
 
 def details(c, r):
@@ -64,24 +85,12 @@ def details(c, r):
         "|시간|상승|횡보|하락|수익률 중앙값|가격 중앙값|25~75% 가격|",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
-    med = []
     for k, h in r["horizons"].items():
         if h["median"] is None:
             continue
         live = p["price"]
-        med.append(h["median"])
         out.append(
             f"|{k}분|{pct(h['up'])}|{pct(h['flat'])}|{pct(h['down'])}|{pct(h['median'])}|{live * (1 + h['median']):.7g}|{live * (1 + h['q25']):.7g}~{live * (1 + h['q75']):.7g}|"
-        )
-    if med:
-        out.append(
-            "경로 중앙값 "
-            + " ".join(
-                "▁▂▃▄▅▆▇█"[
-                    round((x - min(med)) * 7 / max(max(med) - min(med), 1e-12))
-                ]
-                for x in med
-            )
         )
     out += [
         "",
