@@ -169,8 +169,12 @@ def analyze(d, frame):
             and sign * rsi.loc[sw.index].diff().iloc[-1] < 0
         )
 
+    volatility=max(1e-6,float(np.log(d.c.tail(73)).diff().std()))
     return dict(
         elliott=analyze_waves(d),
+        trajectory=[np.log(c/d.c.iloc[-1-n])/(volatility*np.sqrt(n))
+                    for n in (1,3,6,12,24,48,72)],
+        taker_share=(x.buy/x.v if x.v>0 and 0<=x.buy<=x.v else None),
         close=c,
         closed=kst(x.t + STEPS[frame]),
         fib_retracement=fib,

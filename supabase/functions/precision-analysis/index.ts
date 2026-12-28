@@ -5,7 +5,7 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
 const issuer = 'https://token.actions.githubusercontent.com'
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'))
 const repo = 'sanbital/Trading-booooo'
-const version = 'precision-1.3.0'
+const version = 'precision-1.4.0'
 const out = (x: unknown,status=200) => Response.json(x,{status,headers:{'cache-control':'no-store'}})
 async function db(path:string, body?:unknown) {
   const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -77,6 +77,16 @@ Deno.serve(async req=>{
   if(body.op==='risk')return out(await risk(body.scenario))
   if(body.op==='data'&&Array.isArray(body.queries)&&body.queries.length>0&&body.queries.length<=6)
     return out(await Promise.all(body.queries.map(market)))
+  if(body.op==='analogues'){
+   const {market,cursor,until}=body
+   if(typeof market!=='string'||!/^[bu]:[A-Z0-9]{1,24}$/.test(market)||
+      !Number.isSafeInteger(cursor)||cursor<0||!Number.isSafeInteger(until)||
+      until>Date.now()+60000||until<Date.now()-3900000)return out({},400)
+   const hour=3600000
+   return out(await db('precision_observations?select=id,run_id,saved_ms,asset,btc&eligible=is.true'+
+     '&market=eq.'+encodeURIComponent(market)+'&id=gt.'+cursor+'&saved_ms=gte.'+(until-9000*hour)+
+     '&saved_ms=lte.'+(until-120*hour)+'&order=id.asc&limit=100'))
+  }
   if(body.op==='snapshot'){
    if(!/^[0-9]+-[0-9]+$/.test(body.source)||!/^[A-Z0-9]{1,20}$/.test(body.symbol)||body.symbol==='BTC')
     return out({error:'invalid source'},400)
@@ -140,8 +150,32 @@ Deno.serve(async req=>{
      return part.full===eligible&&Number.isFinite(part.frequency)&&Math.abs(part.frequency-eligible/part.n)<1e-9
     })
    }
+   const joint = (row:any) => {
+    const proof=row?.metrics?.integrated, obs=row?.observation, r=row?.replay??row?.benchmark
+    const cfg=policy.matching, hour=3600000
+    if(!proof||!obs||!r||proof.method!==cfg.method||obs.method!==cfg.method||
+       obs.at!==at||obs.market!==row.market||proof.market!==row.market||
+       proof.state!=='ready'||proof.missing?.length!==0||obs.missing?.length!==0||
+       JSON.stringify(proof.frames)!==JSON.stringify(policy.frames)||
+       !policy.frames.every((tf:string)=>['wave','fib','gann','profile','structure','pattern','momentum','volume','path']
+          .every(k=>Object.keys(obs.groups?.[tf+'/'+k]??{}).length>0))||
+       !['book','flow','environment',...(row.market.endsWith(':BTC')?[]:['relative'])]
+          .every(k=>Object.keys(obs.groups?.[k]??{}).length>0))return false
+    const n=proof.train+proof.holdout
+    if(!(n===r.n&&proof.train>=policy.thresholds.minimum_cases&&proof.train<=cfg.caps[0]&&
+         proof.holdout>=10&&proof.holdout<=cfg.caps[1]&&r.scenario?.train?.n===proof.train&&
+         r.scenario?.holdout?.n===proof.holdout&&proof.split===at-cfg.holdout_days*24*hour&&
+         proof.starts?.length===n&&proof.runs?.length===n&&new Set(proof.runs).size===n&&
+         proof.max_group?.length===n&&proof.max_group.every((x:number)=>Number.isFinite(x)&&x>=0&&x<=policy.thresholds.max_distance)&&
+         JSON.stringify(proof.starts)===JSON.stringify(r.observations)))return false
+    return proof.starts.every((t:number,i:number)=>Number.isSafeInteger(t)&&t%hour===0&&
+      t+120*hour<=at&&(i<proof.train?t+cfg.forward_hours*hour<proof.split:t>=proof.split)&&
+      proof.starts.slice(0,i).every((p:number)=>Math.abs(t-p)>=policy.thresholds.min_gap_hours*hour))
+   }
    const benchmark = report.candidates.find((row:any)=>row.market==='b:BTC')
    for(const c of approved){
+    if(!joint(benchmark)||!joint(c)||c.checklist?.['26_통합표본검증']?.state!=='완료')
+      return out({error:'integrated_history'},422)
     if(!pathsComplete(benchmark)||!pathsComplete(c)||c.checklist?.['25_전체경로사전검증']?.state!=='완료')
       return out({error:'scenario'},422)
     if(!wavesComplete(benchmark)||!wavesComplete(c)||c.checklist?.['24_엘리엇파동']?.state!=='완료')

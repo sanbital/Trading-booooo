@@ -2,7 +2,8 @@
 import re
 from client import POLICY, HOUR, M, clean, kst, np, pd, time
 from technical import analyze
-from strategy import near, plan, simulate, benchmark_paths
+from integrated import select_history,signature
+from strategy import plan, simulate, benchmark_paths
 from stop_policy import adverse_sample
 from gates import audit
 
@@ -30,7 +31,12 @@ def replay_snapshot(client, source, focus, datasets):
         if not m["freshness"] or len(d) != m["history_hours"] or len(d)<2200:
             raise ValueError("history mismatch")
         frames = {tf:analyze(data, tf) for tf,data in ds.items()}
-        ids, cut, features = near(d, bench["1h"])
+        obs=signature(c["market"],frames,{**report["market_context"],**m},at)
+        if obs!=c["observation"]:
+            raise ValueError("changed historical observation")
+        ids, cut, features = select_history(client,d,obs,btc["observation"])
+        if features["integrated"]!=m["integrated"] or features["integrated"]["state"]!="ready":
+            raise ValueError("changed historical cohort")
         edge = np.median([d.c.iloc[i+24]/d.c.iloc[i]-1 for i in ids[:cut]])
         if (not np.isclose(edge, m["shape_24h_training"], atol=1e-10)
                 or not np.allclose(features["distance"], m["distance"], atol=1e-9)):

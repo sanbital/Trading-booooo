@@ -1,84 +1,6 @@
 from scenarios import directional_paths
-from technical import series
 from stop_policy import structural_stop, reprice_locked
-from client import POLICY, np, pd, HOUR, M, kst
-
-
-def near(d, btc):
-    def features(x):
-        f = {}
-        z = np.log(x.c)
-        vol = z.diff().rolling(72).std().clip(lower=1e-6)
-        for k in (1, 3, 6, 12, 24, 48, 72):
-            f[str(k)] = (z - z.shift(k)) / (vol * np.sqrt(k))
-        high = x.h.rolling(48).max()
-        low = x.l.rolling(48).min()
-        atr, rsi, adx = series(x)
-        f["fib"] = (x.c - low) / (high - low) * 3
-        f["atr"] = np.log(atr / x.c)
-        f["rsi"] = rsi / 25
-        f["macd"] = (x.c.ewm(span=12).mean() - x.c.ewm(span=26).mean()) / atr
-        f["wick"] = (x.h + x.l - x.c - x.o) / atr
-        f["body"] = (x.c - x.o) / atr
-        f["trend"] = (x.c - x.c.ewm(span=50).mean()) / atr / 3
-        f["structure"] = (low - low.shift(12)) / atr / 3
-        f["pressure"] = (x.c - high.shift()) / atr / 3
-        f["turnover"] = np.log(x.q.rolling(6).mean() / x.q.rolling(72).mean())
-        f["volume"] = np.log(x.v.rolling(6).mean() / x.v.rolling(72).mean())
-        f["volume_price"] = (
-            (x.c - x.q.rolling(48).sum() / x.v.rolling(48).sum()) / atr / 3
-        )
-        f["regime"] = adx / 30
-        return pd.DataFrame(f, index=x.index).set_axis(x.t)
-
-    a = features(d)
-    b = features(btc).reindex(a.index)
-    dif = a - a.iloc[-1]
-    db = b - b.iloc[-1]
-    dist = np.sqrt(
-        (
-            dif.pow(2).mean(axis=1, skipna=False)
-            + 0.45 * db.pow(2).mean(axis=1, skipna=False)
-        )
-        / 1.45
-    )
-    valid = d.t.shift(-48) - d.t.shift(100) == 148 * HOUR
-    split = int(d.t.iloc[-1]) - 90 * 24 * HOUR
-    groups = [[], []]
-    for k in np.argsort(dist.to_numpy()):
-        if (
-            not valid.iloc[k]
-            or k >= len(d) - 120
-            or not dist.iloc[k] <= POLICY["thresholds"]["max_distance"]
-        ):
-            continue
-        if d.t.iloc[k] < split <= d.t.iloc[k + 48]:
-            continue
-        g = int(d.t.iloc[k] >= split)
-        ids = groups[g]
-        if len(ids) >= (70, 30)[g]:
-            continue
-        if all(
-            abs(d.t.iloc[k] - d.t.iloc[j]) >= 48 * HOUR for j in groups[0] + groups[1]
-        ):
-            ids.append(int(k))
-    ids = groups[0] + groups[1]
-    return (
-        ids,
-        len(groups[0]),
-        dict(
-            features=list(a.columns) + ["BTC"],
-            distance=[dist.iloc[i] for i in ids],
-            differences=dif.iloc[ids].abs().mean().to_dict(),
-            regimes={
-                "up": sum(a["24"].iloc[i] > 0.5 for i in ids),
-                "down": sum(a["24"].iloc[i] < -0.5 for i in ids),
-                "flat": sum(abs(a["24"].iloc[i]) <= 0.5 for i in ids),
-                "high_vol": sum(a.atr.iloc[i] > a.atr.iloc[-1] for i in ids),
-            },
-            split=kst(split),
-        ),
-    )
+from client import POLICY, np, HOUR, M, kst
 
 
 def krw_tick(price):
@@ -353,6 +275,7 @@ def simulate(client, v, s, d, ids, cut, p, fees, funding):
             result.update(mae=ret.min(), mfe=ret.max())
         output.append(result)
     summary = summarize(output, cut, np.array(future), missing, p, fees)
+    summary["observations"] = [int(d.t.iloc[i])+HOUR for i in ids]
     summary["path_examples"] = {
         case["at"]: future[j]
         for j, case in enumerate(output)

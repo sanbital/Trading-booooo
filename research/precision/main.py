@@ -8,7 +8,8 @@ from gates import audit
 from sources import Feeds, aggressive, add_risk
 from markets import markets, candidates, flow
 from technical import analyze, relative
-from strategy import plan, near, simulate, benchmark_paths
+from integrated import signature, select_history
+from strategy import plan, simulate, benchmark_paths
 from stop_policy import adverse_sample
 
 VER = POLICY["version"]
@@ -23,7 +24,7 @@ def datasets(client, v, s, at):
     }
 
 
-def prepare(client, v, s, ms, at, btc, bench):
+def prepare(client, v, s, ms, at, btc, bench, common, feeds, venue_btc):
     c = {"market": v + ":" + s, "metrics": {}, "errors": [], "frames": {}}
     try:
         ref = ms[v][s]
@@ -56,8 +57,20 @@ def prepare(client, v, s, ms, at, btc, bench):
                 f["1h"]["resistance"] + 0.2 * f["1h"]["atr"],
             ]
         }
-        ids, cut, fractal = near(d, bench["1h"])
+        m.update(feeds.values.get(s, {}))
+        enrich(c, client, at)
+        obs = c["observation"] = signature(c["market"], f, {**common, **m}, at)
+        reference = obs if s == "BTC" else venue_btc
+        ids, cut, fractal = select_history(client, d, obs, reference)
         m.update(fractal)
+        proof = m["integrated"]
+        if proof["state"] != "ready":
+            c["errors"].append(
+                "통합 표본 · "
+                + ("필수 관측 미완료" if proof["missing"] else "이력 축적 중")
+                + f" · 학습 {cut}건 · 최근 검증 {len(ids) - cut}건"
+            )
+            return dict(c, bias="WAIT")
         if ids:
             try:
                 flow_data = d
@@ -191,12 +204,26 @@ def run(client, at, focus=()):
     rows = []
     btc = {}
     baselines = {}
+    signatures = {}
     for v, s in picks:
         print("Research", v, s, flush=True)
         try:
             if v not in baselines:
                 baselines[v] = datasets(client, v, "BTC", at)
-            c = prepare(client, v, s, ms, at, btc, baselines[v])
+            c = prepare(
+                client,
+                v,
+                s,
+                ms,
+                at,
+                btc,
+                baselines[v],
+                common,
+                feeds,
+                signatures.get(v, {}),
+            )
+            if s == "BTC":
+                signatures[v] = c.get("observation", {})
         except Exception as e:
             c = {
                 "market": v + ":" + s,
@@ -239,7 +266,13 @@ def run(client, at, focus=()):
     )
     if btc.get("benchmark"):
         summary = "보류 · BTC 방향 검증 완료, 유효한 BTC 진입 구간 없음"
-    if not rows or not reference:
+    collecting = bool(
+        btc.get("metrics", {}).get("integrated", {}).get("state")
+        in ("collecting", "incomplete")
+    )
+    if collecting:
+        summary = "보류 · BTC 통합 표본 또는 필수 관측 미충족"
+    elif not rows or not reference:
         summary = "보류 · 시장 데이터 또는 BTC 분석 불완전"
     return clean(
         dict(
@@ -251,14 +284,23 @@ def run(client, at, focus=()):
             coverage={
                 "universe": {v: len(w) for v, w in ms.items()},
                 "analyzed": len(rows),
+                "matching": {
+                    x["market"]: {
+                        k: v
+                        for k, v in x.get("metrics", {}).get("integrated", {}).items()
+                        if k
+                        in ("state", "train", "holdout", "seen", "missing", "rejected")
+                    }
+                    for x in rows
+                },
                 "requests": client.requests,
                 "failures": client.errors,
             },
             market_context=common,
             candidates=rows,
             recommendations=recs,
-            collection_version="2",
-            error=not rows or not reference,
+            collection_version="3",
+            error=not rows or (not reference and not collecting),
             execution="manual_only",
         )
     )
@@ -275,6 +317,18 @@ def render(report):
     for c in report["candidates"]:
         r = c.get("replay", {})
         ev = "{:+.3%}".format(r["ev"]) if r.get("ev") is not None else "—"
+        proof = c.get("metrics", {}).get("integrated", {})
+        print(
+            c["market"],
+            "integrated",
+            proof.get("state"),
+            "train",
+            proof.get("train"),
+            "recent",
+            proof.get("holdout"),
+            "missing",
+            proof.get("missing"),
+        )
         count = sum(len(k["missing"]) for k in c["checklist"].values())
         lines.append(f"|{c['market']}|{c['decision']}|{r.get('n', 0)}|{ev}|{count}|")
     lines += [
@@ -299,6 +353,7 @@ if __name__ == "__main__":
         source = os.getenv("RECHECK_RUN")
         if source:
             from revalidate import replay_snapshot
+
             report = replay_snapshot(client, source, focus, datasets)
         else:
             report = run(client, now, focus)
