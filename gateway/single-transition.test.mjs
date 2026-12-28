@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {bind,validTerms,sourceFilled,size,execute} from './single-transition.mjs';
+import {follow,bind,validTerms,sourceFilled,size,execute} from './single-transition.mjs';
 const t={symbol:'TESTUSDT',price:100,profit:105,stop:97,until:Date.now()+60000,before:2};
 const p={symbol:t.symbol,positionAmt:'-2',positionSide:'BOTH',leverage:5};
 const a={symbol:t.symbol,side:'BUY',triggerPrice:100,positionSide:'BOTH',algoId:4,clientAlgoId:'src',
@@ -26,12 +26,12 @@ test('reserve fees, reject leverage changes',()=>{
   assert.equal(qty,4.97);
   assert.throws(()=>size(t,e,account,{...cfg,leverage:6},fees,info,100));
 });
-for(const scenario of ['fill','not flat','missing stop','unknown','expired']){
+for(const scenario of ['resting','partial','fill','not flat','missing stop','unknown','expired']){
   test(scenario,async()=>{
     let buys=0,guards=[];
     const io={claim:async()=>{},run:(_,fn)=>fn(),info:()=>info,
       account:()=>scenario==='not flat'?{...account,positions:[p]}:account,
-      public:()=>({markPrice:100,bidPrice:99,askPrice:100}),
+      public:()=>({markPrice:100,bidPrice:101,askPrice:102}),
       get:name=>({'positionSide/dual':{dualSidePosition:false},symbolConfig:[cfg],commissionRate:fees,
         openOrders:[],openAlgoOrders:scenario==='missing stop'?guards.slice(1):guards})[name],
       request:async(method,path,x)=>{
@@ -40,14 +40,37 @@ for(const scenario of ['fill','not flat','missing stop','unknown','expired']){
           guards.push({...x,orderType:x.type,algoStatus:'NEW'});
           return {...x,algoId:guards.length};
         }
-        buys++;assert.equal(guards.length,2);assert.equal(x.timeInForce,'FOK');
+        buys++;assert.equal(guards.length,2);assert.equal(x.timeInForce,'GTC');
         if(scenario==='unknown')throw Error('timeout');
-        if(scenario==='expired')return {...x,clientOrderId:x.newClientOrderId,status:'EXPIRED',executedQty:0};
-        return {...x,clientOrderId:x.newClientOrderId,status:'FILLED',executedQty:qty,orderId:12};
+        const ack={...x,origQty:x.quantity,orderId:12,clientOrderId:x.newClientOrderId};
+        if(scenario==='resting')return {...ack,status:'NEW',executedQty:0};
+        if(scenario==='partial')return {...ack,status:'PARTIALLY_FILLED',executedQty:0.01};
+        if(scenario==='expired')return {...ack,status:'EXPIRED',executedQty:0};
+        return {...ack,status:'FILLED',executedQty:qty,orderId:12};
       }};
-    if(['fill','expired'].includes(scenario))assert.equal((await execute(io,t,e,qty)).state,scenario==='fill'?'filled':'unfilled');
+    if(['fill','expired','resting','partial'].includes(scenario))assert.equal((await execute(io,t,e,qty)).state,scenario==='fill'?'filled':scenario==='expired'?'unfilled':scenario);
     else await assert.rejects(()=>execute(io,t,e,qty));
     assert.equal(buys,['not flat','missing stop'].includes(scenario)?0:1);
-    assert.equal(guards.length,['fill','unknown'].includes(scenario)?2:0);
+    assert.equal(guards.length,['fill','unknown','partial','resting'].includes(scenario)?2:0);
   });
 }
+test('accepted GTC stays open through partial fills past source expiry',async()=>{
+  let id;
+  const io={claim:c=>{id=c.order.identifier},run:(_,fn)=>fn(),request:()=>{throw Error('no order')}};
+  await assert.rejects(()=>execute(io,t,e,qty));
+  const row={state:'resting',terms:{...t,until:1},evidence:{...e,order:'12',qtyLong:qty,executed:0}};
+  const order={symbol:t.symbol,orderId:12,side:'BUY',positionSide:'BOTH',origQty:qty,executedQty:.1,
+    clientOrderId:id,type:'LIMIT',price:t.price,timeInForce:'GTC',status:'PARTIALLY_FILLED'};
+  const guards=[true,false].map(stop=>({symbol:t.symbol,side:'SELL',positionSide:'BOTH',quantity:qty,
+    workingType:'CONTRACT_PRICE',reduceOnly:true,algoStatus:'NEW',orderType:stop?'STOP_MARKET':'TAKE_PROFIT_MARKET',
+    triggerPrice:stop?t.stop:t.profit,clientAlgoId:id+(stop?'-s':'-t')}));
+  io.get=name=>name==='order'?order:guards;
+  io.save=(state,patch)=>{assert.equal(state,row.state);Object.assign(row,patch)};
+  await follow(io,row);
+  assert.equal(row.state,'partial');
+  await follow(io,row);
+  assert.equal(row.evidence.executed,.1);
+  order.status='FILLED';order.executedQty=qty;
+  await follow(io,row);
+  assert.equal(row.state,'filled');
+});
