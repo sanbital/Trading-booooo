@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {follow,bind,validTerms,sourceFilled,size,execute} from './single-transition.mjs';
+import {snapshot,follow,bind,validTerms,sourceFilled,size,execute} from './single-transition.mjs';
 const t={symbol:'TESTUSDT',price:100,profit:105,stop:97,until:Date.now()+60000,before:2};
 const p={symbol:t.symbol,positionAmt:'-2',positionSide:'BOTH',leverage:5};
 const a={symbol:t.symbol,side:'BUY',triggerPrice:100,positionSide:'BOTH',algoId:4,clientAlgoId:'src',
@@ -73,4 +73,14 @@ test('accepted GTC stays open through partial fills past source expiry',async()=
   order.status='FILLED';order.executedQty=qty;
   await follow(io,row);
   assert.equal(row.state,'filled');
+});
+test('new short inspection does not place or duplicate exits',async()=>{
+  let orders=[],algos=[a];
+  const io={account:()=>({...account,positions:[{...p,entryPrice:103,updateTime:1}]}),
+    get:key=>({commissionRate:fees,openOrders:orders,openAlgoOrders:algos})[key]};
+  assert.equal((await snapshot(io,t)).state,'ready');
+  algos=[];assert.equal((await snapshot(io,t)).state,'missing');
+  orders=[{...o,origQty:2,executedQty:0,status:'NEW',time:1,clientOrderId:'another',price:100,type:'LIMIT',reduceOnly:true}];
+  assert.equal((await snapshot(io,t)).evidence.regular,true);
+  algos=[a];assert.equal((await snapshot(io,t)).state,'conflict');
 });
