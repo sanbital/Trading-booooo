@@ -204,13 +204,13 @@ def get_paths(route, client=None):
         yield data[:, 2:5]
 
 
-def build(route, data, client=None):
+def build(route, data, client=None, paths=None):
     starts = route["train_peers"] + route["recent_peers"]
     base = route["frames"]["15m"]["close"]
     close = data["15m"].set_index("t").c
     rows = []
     for idx, ((_, t), a) in enumerate(
-        zip(starts, get_paths(route, client), strict=True)
+        zip(starts, get_paths(route, client) if paths is None else paths, strict=True)
     ):
         prior = close.loc[t - 15 * M]
         if "ratios" in route and not np.allclose(
