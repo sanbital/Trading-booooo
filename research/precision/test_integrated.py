@@ -210,6 +210,8 @@ class JointTests(TestCase):
         }
         windows = [(1, 99, 100, "min"), (2, 103, 104, "max")]
         out = matched_windows(c, minutes, windows)
+        self.assertEqual(out["route_lock"]["route"], "FU")
+        self.assertEqual(out["route_lock"], matched_windows(c, dict(reversed(list(minutes.items()))), windows)["route_lock"])
         self.assertEqual(out["holdout"]["extrema"][-1]["cumulative"], 30)
         minutes[next(iter(minutes))][1][0][0] += 1
         with self.assertRaises(ValueError):

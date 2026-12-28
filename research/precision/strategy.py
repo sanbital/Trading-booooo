@@ -380,7 +380,7 @@ def summarize(cases, cut, paths, missing, p, fees):
         same_bar_policy="stop first; entry and TP require trade through",
         unresolved_minutes=missing,
         horizons=horizons,
-        scenario=directional_paths(paths, cut),
+        route_rows=route_rows(paths), scenario=directional_paths(paths, cut),
         cases=cases,
     )
 
@@ -427,4 +427,10 @@ def benchmark_paths(client, d, ids, cut, slippage):
     if not np.isfinite(paths).all():
         raise ValueError("benchmark_prices")
     stats = directional_stats(np.asarray(paths), (.0002, .0005, max(.0001, slippage)))
-    return dict(n=len(ids), minute_replay=True, horizons=stats, observations=times, scenario=directional_paths(paths, cut))
+    return dict(n=len(ids), minute_replay=True, horizons=stats, observations=times, route_rows=route_rows(paths), scenario=directional_paths(paths, cut))
+
+
+def route_rows(paths):
+    from client import POLICY
+    idx = [POLICY["horizons_minutes"].index(t) for t in POLICY["scenario"]["minutes"]]
+    return np.round(1 + np.asarray(paths)[:, idx],12).tolist()

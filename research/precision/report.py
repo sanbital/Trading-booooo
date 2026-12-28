@@ -39,6 +39,10 @@ def render_private(report):
         r = c.get("replay")
         ref = r or c.get("benchmark") or {}
         out.extend(scenario_lines(ref))
+        if lock := c.get("route_lock"):
+            out.append(f"- 경로 고정 {lock['checksum'][:16]} · {lock['state']} · 무효화 조건 {lock['invalidation']}")
+            if lock["points"]:
+                out.append("비교 표본 좌표 · " + " → ".join(f"{t}분 {p:.8g}" for t,p in lock["points"]))
         if r:
             try:
                 out.extend(details(c, r))

@@ -56,7 +56,7 @@ def describe(train, holdout):
         rows = [list(s) for s, n in counts.items() for _ in range(n)]
         result[key] = dict(
             n=len(rows),
-            counts=dict(counts),
+            counts=dict(sorted(counts.items())),
             steps=stages(np.array(rows) == list(top)),
             full=counts.get(top, 0),
             frequency=counts.get(top, 0) / len(rows),
@@ -67,7 +67,7 @@ def describe(train, holdout):
 def directional_paths(paths, cut):
     # Returns from the original anchor, one row per nonoverlapping analogue.
     idx = [POLICY["horizons_minutes"].index(t) for t in POLICY["scenario"]["minutes"]]
-    prices = 1 + np.asarray(paths)[:, idx]
+    prices = np.round(1 + np.asarray(paths)[:, idx], 12)
     if not np.isfinite(prices).all() or (prices <= 0).any():
         return None
     delta = prices / np.column_stack((np.ones(len(prices)), prices[:, :-1])) - 1

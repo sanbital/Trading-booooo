@@ -27,3 +27,6 @@ BTC와 각 분석 종목은 1분·5분·15분·1시간·4시간·일봉별 파�
 - 분석 전에 precision_latest.coverage의 matching에서 종목과 BTC의 state, missing, train, holdout, rejected를 확인한다. incomplete는 필수 자료 누락 또는 파동 판별 유보, collecting은 유효 표본 축적 중이다. 두 경우 모두 HOLD다. 단일 시간대, 임의 표본, 이전 정책의 경로를 대신 사용하지 않는다.
 - 현재와 과거의 종목 및 동 거래소 BTC를 6개 시간대별로 대조한다. 가격 궤적, 엘리엇, 피보나치, 간, 매물대, 지지·저항, 패턴·캔들, 모멘텀, 거래량을 비교한다. 호가·청산·선물 수급·거시·뉴스·상대강도는 관측 시점별로 비교한다. 주문 결과와 계좌 정보는 유사도에 넣지 않는다. 바이낸스 BTC 기준 검증도 따로 통과해야 한다.
 - precision_runs.report의 candidates에서 observation과 metrics.integrated를 확인한다. 자료와 시간대, 선별 이력, 매칭된 원본 실행 ID, 시작 시각 목록이 필요하다. 지정 구간은 integrated.matched_windows로 시작 시각과 일치하는 연속 1분봉을 검증한다. 통과 표본의 모의 경로와 최근 별도 검증 표본을 함께 기록한다. 표본 교체, 임의 기간 추가, 사후 재선별은 금지한다.
+
+## 절대규칙 · route-lock-1
+동일 시장·기준 시각·예측 구간의 분석과 재작도는 Supabase precision_route_locks의 payload만 사용한다. 임의로 가격, 방향, 시간, 가중치, 대안 비교 기준을 바꾸지 않는다. 필수 근거 결측·학습 또는 최근 검증의 전체 경로 단독 우위 상실·기한 만료가 무효화 조건이다. 새 분석은 기존 기록을 보존하고 revision의 변경 이유와 전후 자료를 밝힌다. 재작도 요청은 새 분석이 아니다. 비교 표본을 유력 예측으로 단정하지 않는다. 지정 시각은 README의 matched_windows 절차로만 처리한다.
