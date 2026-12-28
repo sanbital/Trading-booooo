@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-const commitment='6a4662e0d0e6c3726430ff07192d487563d5a12ec7cffdc5f40ae8ddf67574be';
+const commitment='befd8b77d75e4e73a2d3503f1c817b4f00ef88be1d3a0291d9a4614ac2b90c74';
 const identifier='tb-manual-'+commitment.slice(0,20);
 const api='/fapi/v1/';
 const yes=x=>String(x)==='true';
@@ -148,33 +148,94 @@ export async function follow(io,row){
   if(next!==state || evidence.executed!==e.executed || Date.now()-Date.parse(row.updated_at)>30000)
     await io.save(state,{state:next,evidence,detail:'gtc_checked'});
 }
+export async function snapshot(io,t){
+  const {symbol}=t;
+  const [account,orders,algos,fees]=await Promise.all([io.account(),io.get('openOrders',{symbol}),
+    io.get('openAlgoOrders',{symbol}),io.get('commissionRate',{symbol})]);
+  const ps=account.positions.filter(x=>x.symbol===symbol && Number(x.positionAmt)!==0);
+  const p=ps[0];
+  check(ps.length===1 && +p.positionAmt<0 && +p.entryPrice>0,'short');
+  const basis={qty:-p.positionAmt,entry:+p.entryPrice,side:p.positionSide,leverage:+p.leverage,
+    isolated:yes(p.isolated),stamp:String(p.updateTime),wallet:+account.assets.find(a=>a.asset==='USDT').walletBalance,
+    maker:+fees.makerCommissionRate,taker:+fees.takerCommissionRate};
+  const targets=algos.filter(x=>x.side==='BUY' && !['STOP','STOP_MARKET'].includes(x.orderType));
+  const notes={exits:targets.map(x=>[x.orderType,x.triggerPrice,x.quantity]),limits:orders.map(x=>[x.side,x.price,x.origQty])};
+  if(orders.length===0 && targets.length===1 && +targets[0].triggerPrice===t.price){
+    const bound=bind(t,account,targets);
+    return {state:'ready',evidence:{...basis,...bound}};
+  }
+  if(!targets.length && orders.length===1){
+    const o=orders[0];
+    if(o.type==='LIMIT' && o.status==='NEW' && o.side==='BUY' && o.positionSide===basis.side &&
+       +o.price===t.price && +o.origQty===basis.qty && +o.executedQty===0 && yes(o.reduceOnly) &&
+       +o.time>0 && +o.time<=t.before && o.orderId && o.clientOrderId)
+      return {state:'ready',evidence:{...basis,regular:true,algoId:String(o.orderId),client:o.clientOrderId}};
+  }
+  return {state:!orders.length && !targets.length?'missing':'conflict',evidence:{...basis,...notes}};
+}
+async function addExit(io,t,e){
+  const {symbol}=t;
+  const fresh=await snapshot(io,t);
+  check(fresh.state==='missing' && ['qty','entry','stamp','side','isolated','leverage'].every(k=>e[k]===fresh.evidence[k])
+    && e.side==='BOTH' && e.entry>t.price && +((await io.public('ticker/price',{symbol})).price)>t.price
+    && Date.now()<t.before,'source_changed');
+  if(!await io.save('place_exit',{state:'placing'}))return;
+  const id=identifier+'-x';
+  const cmd={manual_order:true,exchange:'binance_futures',action:'create_order',
+    order:{identifier:id,market:symbol,side:'BUY',position_side:'SHORT',position_effect:'CLOSE',
+      type:'TAKE_PROFIT_MARKET',price:t.price,quantity:e.qty}};
+  try{
+    await io.claim(cmd);
+    await io.run(cmd,async()=>{
+      const latest=await snapshot(io,t);
+      check(latest.state==='missing' && ['qty','entry','stamp','side','isolated','leverage'].every(k=>e[k]===latest.evidence[k]),'changed');
+      const ack=await io.request('POST',api+'algoOrder',{symbol,clientAlgoId:id,side:'BUY',positionSide:e.side,
+        type:'TAKE_PROFIT_MARKET',algoType:'CONDITIONAL',triggerPrice:t.price,workingType:'CONTRACT_PRICE',
+        quantity:e.qty,reduceOnly:'true'});
+      check(ack.clientAlgoId===id && ack.algoId,'source_ack');
+      const confirmed=await snapshot(io,t);
+      check(confirmed.state==='ready' && confirmed.evidence.client===id && confirmed.evidence.algoId===String(ack.algoId),'source_readback');
+      await io.save('placing',confirmed);
+    });
+  }catch(err){await io.save('placing',{state:'review',detail:err.reason||'verify_exit'})}
+}
 export async function step(io,row){
   const {state,terms:t,evidence:e}=row;
   check(validTerms(t),'terms');
   if(['resting','partial'].includes(state))return follow(io,row);
   if(Date.now()>=t.until)return io.save(state,{state:'expired'});
   const {symbol}=t;
-  if(state==='inspect'){
-    const evidence=bind(t,await io.account(),await io.get('openAlgoOrders',{symbol}));
-    return io.save(state,{state:'ready',evidence});
-  }
+  if(state==='inspect')return io.save(state,await snapshot(io,t));
+  if(state==='place_exit')return addExit(io,t,e);
   if(state!=='gtc_armed')return;
-  const a=await io.get('algoOrder',{algoId:e.algoId});
-  check(String(a.algoId)===e.algoId && a.clientAlgoId===e.client && a.symbol===symbol &&
-    a.side==='BUY' && +a.triggerPrice===t.price,'identity');
-  if(a.algoStatus==='NEW'){
+  const a=e.regular?await io.get('order',{symbol,orderId:e.algoId}):await io.get('algoOrder',{algoId:e.algoId});
+  if(e.regular){
+    check(String(a.orderId)===e.algoId && a.clientOrderId===e.client && a.symbol===symbol && a.side==='BUY'
+      && +a.price===t.price && +a.origQty===e.qty && yes(a.reduceOnly),'identity');
+  }else{
+    check(String(a.algoId)===e.algoId && a.clientAlgoId===e.client && a.symbol===symbol &&
+      a.side==='BUY' && +a.triggerPrice===t.price,'identity');
+  }
+  const status=e.regular?a.status:a.algoStatus;
+  if(status==='NEW'){
     if(Date.now()-Date.parse(row.updated_at)>30000){
-      const current=bind(t,await io.account(),[a]);
-      check(Object.keys(current).every(k=>current[k]===e[k]),'changed_short');
+      const ps=(await io.account()).positions.filter(p=>p.symbol===symbol && +p.positionAmt!==0);
+      check(ps.length===1 && -ps[0].positionAmt===e.qty && +ps[0].entryPrice===e.entry &&
+        ps[0].positionSide===e.side && +ps[0].leverage===e.leverage && yes(ps[0].isolated)===e.isolated,'changed_short');
       await io.save(state,{detail:'watching'});
     }
     return;
   }
-  if(['CANCELED','CANCELLED','REJECTED','EXPIRED'].includes(a.algoStatus))return io.save(state,{state:'cancelled'});
-  if(a.algoStatus!=='FINISHED'||!(+a.actualOrderId>0))return;
-  const o=await io.get('order',{symbol,orderId:a.actualOrderId});
-  if(o.status==='PARTIALLY_FILLED'||o.status==='NEW')return;
-  check(sourceFilled(e,a,o,symbol),'fill');
+  if(['CANCELED','CANCELLED','REJECTED','EXPIRED'].includes(status))return io.save(state,{state:'cancelled',detail:status});
+  if(e.regular){
+    if(status==='PARTIALLY_FILLED')return;
+    check(status==='FILLED' && a.positionSide===e.side && +a.executedQty===e.qty && +a.avgPrice>0,'fill');
+  }else{
+    if(status!=='FINISHED'||!(+a.actualOrderId>0))return;
+    const o=await io.get('order',{symbol,orderId:a.actualOrderId});
+    if(o.status==='PARTIALLY_FILLED'||o.status==='NEW')return;
+    check(sourceFilled(e,a,o,symbol),'fill');
+  }
   const qty=await ready(io,t,e);
   if(!await io.save('gtc_armed',{state:'committed',detail:null}))return;
   try{
@@ -185,7 +246,7 @@ export async function step(io,row){
   }
 }
 export function startTransition(db,services){
-  const endpoint=db.url+'/rest/v1/single_transition_1228?id=eq.true';
+  const endpoint=db.url+'/rest/v1/single_transition_1228b?id=eq.true';
   async function access(state,patch){
     const r=await fetch(endpoint+(state?'&state=eq.'+state:''),{
       method:patch?'PATCH':'GET',redirect:'error',signal:AbortSignal.timeout(3500),
@@ -200,7 +261,7 @@ export function startTransition(db,services){
     let row;
     try{
       row=await access();
-      if(!row || !['inspect','ready','gtc_armed','resting','partial'].includes(row.state))return;
+      if(!row || !['inspect','ready','missing','conflict','place_exit','gtc_armed','resting','partial'].includes(row.state))return;
       await step(io,row);
     }catch(err){
       if(row && err.reason && err.reason!=='quote'){
