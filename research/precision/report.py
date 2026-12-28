@@ -22,6 +22,16 @@ def render_private(report):
     out += ["", "보류 수치는 진단용입니다. 진입 지시가 아닙니다.", ""]
     for c in sorted(report["candidates"], key=lambda c: c["market"] != "b:BTC"):
         out += ["## " + c["market"] + " · " + c["decision"], ", ".join(c["blockers"])]
+        out.append("### 엘리엇 파동 · 확정봉 기준 가설")
+        for tf, frame in c.get("frames", {}).items():
+            wave = frame.get("elliott") or {}
+            count = wave.get("count")
+            if not count:
+                out.append(f"- {tf} · " + wave.get("state", "자료 부족"))
+                continue
+            ratios = " / ".join(f"{k} {v:.3f}" for k,v in count["ratios"].items())
+            out.append(f"- {tf} · {count['direction']} {count['scenario']} · 대안 {count['alternative']} "
+                       f"· {ratios} · {count['reference_rule']} {count['reference']:.8g}")
         r = c.get("replay")
         if r:
             try:

@@ -1,5 +1,6 @@
 """All indicators use closed candles. Gann uses ATR per bar as price/time unit."""
 
+from elliott import analyze_waves
 from client import POLICY, np, pd, kst, STEPS
 
 
@@ -169,6 +170,7 @@ def analyze(d, frame):
         )
 
     return dict(
+        elliott=analyze_waves(d),
         close=c,
         closed=kst(x.t + STEPS[frame]),
         fib_retracement=fib,
