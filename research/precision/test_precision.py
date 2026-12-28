@@ -66,7 +66,7 @@ class ReplayTests(unittest.TestCase):
     def test_missing_is_not_success(self):
         c = {"market": "b:BTC", "errors": []}
         audit(c, {}, {})
-        self.assertEqual(len(c["checklist"]), 23)
+        self.assertEqual(len(c["checklist"]), 24)
         self.assertEqual(c["decision"], "HOLD")
         self.assertTrue(c["checklist"]["20_순기대수익"]["missing"])
         self.assertEqual(clean(np.nan), None)
@@ -93,7 +93,7 @@ class OmissionTests(unittest.TestCase):
         from copy import deepcopy
 
         keys = [k for fields in POLICY["checklist"].values() for k in fields]
-        self.assertEqual(len(keys), 146)
+        self.assertEqual(len(keys), 148)
         core = {
             k: 1 for name, fields in POLICY["checklist"].items()
             if 4 <= int(name[:2]) <= 10 for k in fields
@@ -124,8 +124,20 @@ class OmissionTests(unittest.TestCase):
                         and k not in alias and k not in ("btc_direction", "btc_paths")},
             "plan": plan, "replay": replay_data,
         }
+        from elliott import classify
+        for frame in base["frames"].values():
+            frame["elliott"] = dict(state="후보", pivots=[["a",10],["b",20],["c",15]],
+                                    count=classify([10,20,15]))
+        bench["frames"] = deepcopy(base["frames"])
         audit(base, bench, {})
         self.assertEqual(base["decision"], "PASS", base["blockers"])
+        for owner in ("asset", "btc"):
+            for tf in POLICY["frames"]:
+                with self.subTest(owner=owner, frame=tf):
+                    c, btc = deepcopy((base, bench))
+                    (c if owner=="asset" else btc)["frames"][tf]["elliott"]["count"] = None
+                    audit(c, btc, {})
+                    self.assertEqual(c["decision"], "HOLD")
         for key in keys:
             with self.subTest(key=key):
                 c, btc = deepcopy((base, bench))
@@ -133,6 +145,8 @@ class OmissionTests(unittest.TestCase):
                     del btc["bias"]
                 elif key == "btc_paths":
                     del btc["replay"]["horizons"]
+                elif key in ("elliott","btc_elliott"):
+                    del (btc if key=="btc_elliott" else c)["frames"]["1h"]["elliott"]
                 elif key in POLICY["frames"]:
                     del c["frames"][key]
                 elif key in core:

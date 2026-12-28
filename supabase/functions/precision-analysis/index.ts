@@ -5,7 +5,7 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
 const issuer = 'https://token.actions.githubusercontent.com'
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'))
 const repo = 'sanbital/Trading-booooo'
-const version = 'precision-1.1.0'
+const version = 'precision-1.2.0'
 const out = (x: unknown,status=200) => Response.json(x,{status,headers:{'cache-control':'no-store'}})
 async function db(path:string, body?:unknown) {
   const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -100,7 +100,19 @@ Deno.serve(async req=>{
    const at=Date.parse(report.as_of)
    if(!Number.isFinite(at)||at>Date.now()+60000||Date.now()-at>3900000)return out({error:'stale'},400)
    const approved=report.candidates.filter((c:any)=>c.decision==='PASS')
+   const wavesComplete = (row:any) => policy.frames.every((tf:string) => {
+    const wave = row?.frames?.[tf]?.elliott
+    const count = wave?.count
+    return wave?.state==='후보' && Array.isArray(wave.pivots) &&
+      [2,3,4,5].includes(count?.legs) && wave.pivots.length>=count.legs+1 &&
+      ['상승','하락'].includes(count.direction) && Number.isFinite(count.reference) &&
+      count.scenario && count.alternative && count.reference_rule &&
+      Number.isFinite(count.ratios?.wave2)
+   })
+   const benchmark = report.candidates.find((row:any)=>row.market==='b:BTC')
    for(const c of approved){
+    if(!wavesComplete(benchmark)||!wavesComplete(c)||c.checklist?.['24_엘리엇파동']?.state!=='완료')
+      return out({error:'elliott'},422)
     const t=policy.thresholds, s=c.replay
     const e=c.plan?.stop_evidence
     if(!e || e.method!=='structure_first_v1'||e.method!==policy.stop_lock?.method||
