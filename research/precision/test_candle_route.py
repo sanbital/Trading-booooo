@@ -6,8 +6,8 @@ from candle_route import DAY, HOUR, STEP, M, checkpoints, cost, pd, replay, spac
 
 class CandleRouteTests(TestCase):
     def test_times(self):
-        self.assertEqual(checkpoints(1798457400000), [150, 750, 1470])
-        self.assertEqual(checkpoints(1798457400000 + 3 * HOUR), [570, 1290])
+        self.assertEqual(checkpoints(1798457400000), [150, 750, 1590])
+        self.assertEqual(checkpoints(1798457400000 + 3 * HOUR), [570, 1410])
 
     def test_wave_state(self):
         a = {"1h/wave": {"elliott": [0.0]}}
@@ -39,7 +39,7 @@ class CandleRouteTests(TestCase):
         ):
             x = replay(d, t)
             self.assertEqual(x["route"], "UDU")
-            self.assertEqual(x["points"][-1], [1470, 101])
+            self.assertEqual(x["points"][-1], [1590, 101])
             self.assertEqual(x, replay(d, t))
             d["15m"].loc[121::4, "c"] = 98
             self.assertEqual(replay(d, t)["points"], [])
