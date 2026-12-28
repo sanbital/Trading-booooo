@@ -1,0 +1,303 @@
+"""Standalone BTCUSDT closed-candle research. No account or order API."""
+
+import itertools
+import json
+import math
+import os
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from client import COLS, HOUR, STEPS, M, clean, kst, np, pd
+from elliott import complete
+from freeze import choose, digest
+from integrated import TECH, technical_values
+from technical import analyze
+
+DAY = 24 * HOUR
+N = 360
+STEP = 2 * DAY
+LIMIT = 1000
+ROOT = "https://fapi.binance.com/"
+CACHE = Path(os.environ.get("ROUTE_CACHE", "/tmp/candle-route-btc"))
+CACHE.mkdir(exist_ok=True, parents=True)
+
+
+def get(path):
+    for i in range(4):
+        try:
+            with urllib.request.urlopen(ROOT + path, timeout=15) as f:
+                return json.load(f)
+        except OSError as exc:
+            if getattr(exc, "code", 0) in (418, 429):
+                raise
+            if i == 3:
+                raise
+            time.sleep(1 + i)
+
+
+def chunk(job):
+    tf, end, n = job
+    path = CACHE / f"{tf}-{end}-{n}.json"
+    if path.exists():
+        rows = json.loads(path.read_text())
+    else:
+        rows = get(
+            f"fapi/v1/klines?symbol=BTCUSDT&interval={tf}&endTime={end - 1}&limit={n}"
+        )
+    step = STEPS[tf]
+    if len(rows) != n or any(
+        r[0] != end - (n - i) * step or r[6] != r[0] + step - 1
+        for i, r in enumerate(rows)
+    ):
+        raise ValueError(f"incomplete {job}")
+    if not path.exists():
+        path.write_text(json.dumps(rows))
+    return [[float(r[j]) for j in (0, 1, 2, 3, 4, 5, 7, 9)] for r in rows]
+
+
+def load(at, client=None):
+    jobs = [("1m", at - i * DAY, 250) for i in range(2 * N + 1)]
+    for tf, step in STEPS.items():
+        if tf == "1m":
+            continue
+        end = at // step * step
+        count = N * STEP // step + (500 if tf == "15m" else 250)
+        for i in range(0, count, LIMIT):
+            jobs.append((tf, end - i * step, min(LIMIT, count - i)))
+    data = {k: [] for k in STEPS}
+    with ThreadPoolExecutor(5) as pool:
+        for i, (job, rows) in enumerate(
+            zip(
+                jobs,
+                fetch_batches(client, jobs) if client else pool.map(chunk, jobs),
+                strict=True,
+            )
+        ):
+            if i % 100 == 0:
+                print(i, len(jobs), flush=True)
+            data[job[0]].extend(rows)
+    return {
+        k: pd.DataFrame(v, columns=COLS).sort_values("t").reset_index(drop=True)
+        for k, v in data.items()
+    }
+
+
+def features(data, at):
+    frames = {}
+    for tf, step in STEPS.items():
+        d = data[tf]
+        end = at // step * step
+        pos = d.t.searchsorted(end)
+        n = 500 if tf == "15m" else 250
+        sample = d.iloc[pos - n : pos]
+        if len(sample) != n or not np.array_equal(
+            sample.t.to_numpy(), end - step * np.arange(n, 0, -1)
+        ):
+            raise ValueError("gap")
+        frames[tf] = clean(analyze(sample, tf))
+    return frames
+
+
+def groups(frames):
+    result = {}
+    for tf, frame in frames.items():
+        for family, keys in TECH.items():
+            g = {}
+            for key in keys.split():
+                if key == "elliott":
+                    wave = frame[key]
+                    if wave["state"] == "판별 유보" and wave["count"] is None:
+                        g[key] = [0.0]
+                        continue
+                    if not complete(wave):
+                        raise ValueError("invalid wave")
+                g[key] = technical_values(key, frame, tf)
+            if family == "volume":
+                g["taker_share"] = [float(frame["taker_share"]) * 4]
+            result[tf + "/" + family] = g
+    return result
+
+
+def cost(current, old):
+    from integrated import distance
+
+    if current.keys() != old.keys():
+        raise ValueError("missing group")
+    costs = []
+    for name in sorted(current):
+        if name.endswith("/wave"):
+            a = current[name]["elliott"]
+            b = old[name]["elliott"]
+            if len(a) == 1 or len(b) == 1:
+                costs.append(0.0 if a == b else 2.0)
+                continue
+        costs.append(distance({name: current[name]}, {name: old[name]})[name])
+    return math.sqrt(math.fsum(v * v for v in costs) / len(costs))
+
+
+def checkpoints(at):
+    midnight = (at + 9 * HOUR) // DAY * DAY - 9 * HOUR
+    return [
+        (midnight + h * HOUR - at) // M
+        for h in (23, 33, 45)
+        if midnight + h * HOUR > at
+    ]
+
+
+def peers(data, at, now):
+    # No forward data are read during selection.
+    batches = [[], []]
+    skipped = 0
+    for j in range(2, 2 * N + 1):
+        t = at - j * DAY
+        if t < at - 90 * DAY < t + STEP:
+            continue
+        try:
+            g = groups(features(data, t))
+            score = cost(now, g)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            skipped += 1
+            continue
+        if score <= 1.75:
+            batches[int(t >= at - 90 * DAY)].append((score, t))
+    return [spaced(b, cap) for b, cap in zip(batches, [70, 30])], skipped
+
+
+def replay(data, at):
+    current = features(data, at)
+    minutes = checkpoints(at)
+    (train, recent), skipped = peers(data, at, groups(current))
+    result = {
+        "rule": "candle-route-1",
+        "market": "b:BTC",
+        "at": at,
+        "minutes": minutes,
+        "target": at + minutes[-1] * M,
+        "frames": current,
+        "train_peers": train,
+        "recent_peers": recent,
+        "skipped": skipped,
+        "state": "insufficient",
+        "route": None,
+        "points": [],
+    }
+    if len(train) >= 30 and len(recent) >= 10:
+        d = data["15m"].set_index("t").c
+        paths = []
+        for _, t in train + recent:
+            prices = [d.loc[t + m * M - 15 * M] for m in [0, *minutes]]
+            paths.append([p / prices[0] for p in prices[1:]])
+        result["ratios"] = paths
+        result.update(
+            choose(np.round(paths, 12), len(train), minutes, current["15m"]["close"])
+        )
+    return clean(result)
+
+
+def fetch_batches(client, jobs):
+    for start in range(0, len(jobs), 6):
+        begin = time.monotonic()
+        batch = jobs[start : start + 6]
+        queries = [["b", "BTC", tf, end, n] for tf, end, n in batch]
+        values = client.data(queries)
+        for q, rows in zip(queries, values, strict=True):
+            if not rows:
+                rows = client.data([q])[0]
+            _, _, tf, end, n = q
+            if (
+                not rows
+                or len(rows) != n
+                or any(r[0] != end - (n - i) * STEPS[tf] for i, r in enumerate(rows))
+            ):
+                raise ValueError("missing Binance history " + tf)
+            yield rows
+        weight = sum(2 if n < 500 else 5 for _, _, n in batch)
+        time.sleep(max(0, weight / 30 - (time.monotonic() - begin)))
+
+
+def archive(report, client, at):
+    # Keep research separate from the underlying execution gates.
+    anchor = at // (15 * M) * (15 * M)
+    route = replay(load(anchor, client), anchor)
+    btc = next((x for x in report["candidates"] if x["market"] == "b:BTC"), {})
+    fields = [
+        "depth",
+        "imbalance",
+        "book_at",
+        "funding",
+        "oi",
+        "oi_price",
+        "long_short",
+        "top_accounts",
+        "top_positions",
+        "taker_ratio",
+        "basis",
+        "live",
+    ]
+    aux = {k: btc.get("metrics", {}).get(k) for k in fields}
+    report["candle_route"] = {
+        "data": route,
+        "checksum": digest(route),
+        "auxiliary": aux,
+    }
+    report["markdown"] += (
+        "\n\n### BTC 봉 기반 전체 경로 · 주문과 분리\n"
+        + str(route["state"])
+        + " · "
+        + kst(anchor)
+        + " → "
+        + kst(route["target"])
+        + " KST\n"
+    )
+    print(
+        "candle-route-1",
+        kst(anchor),
+        route["state"],
+        len(route["train_peers"]),
+        len(route["recent_peers"]),
+        flush=True,
+    )
+
+
+def spaced(batch, cap):
+    keep = []
+    for score, t in sorted(batch):
+        if all(abs(t - s) >= STEP for _, s in keep):
+            keep.append((score, t))
+            if len(keep) == cap:
+                break
+    return keep
+
+
+def historical_example(payload):
+    """One past training member. Never assign this example to future dates."""
+    if not payload.get("train"):
+        raise ValueError("no training set")
+    counts = payload["train"]
+    winners = [s for s, n in counts.items() if n == max(counts.values())]
+    if len(winners) != 1:
+        raise ValueError("no unique training mode")
+    code = winners[0]
+    members = []
+    for (_, t), row in zip(payload["train_peers"], payload["ratios"]):
+        p = [1.0, *row]
+        observed = "".join(
+            "U" if y / x - 1 > 0.0008 else "D" if y / x - 1 < -0.0008 else "F"
+            for x, y in itertools.pairwise(p)
+        )
+        if observed == code:
+            members.append((row, t))
+    if len(members) != counts[code]:
+        raise ValueError("inconsistent archive")
+    row, t = min(
+        members,
+        key=lambda item: (
+            math.fsum(
+                abs(a - b) for other, _ in members for a, b in zip(item[0], other)
+            ),
+            item,
+        ),
+    )
+    return code, t, row

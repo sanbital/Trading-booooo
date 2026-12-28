@@ -373,7 +373,16 @@ if __name__ == "__main__":
         from freeze import attach
         attach(report)
         report["markdown"] = render_private(report)
+        if not source and ("BTC" in focus or os.getenv("GITHUB_EVENT_NAME") == "schedule"):
+            from candle_route import archive
+            try:
+                archive(report,client,now)
+            except Exception as exc:
+                report["candle_route_error"] = type(exc).__name__
+                print("Candle route failed",type(exc).__name__,str(exc)[:65],flush=True)
     receipt = client.post(op="store", report=report)
+    if "candle_route_error" in report:
+        raise RuntimeError("BTC historical route unavailable")
     print(
         receipt["run_id"], report["summary"], report["coverage"]["failures"], flush=True
     )

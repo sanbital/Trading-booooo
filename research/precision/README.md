@@ -93,3 +93,10 @@ BTC와 각 분석 종목은 1분·5분·15분·1시간·4시간·일봉별 파�
 precision-1.4.0에 추가한 Supabase precision_route_rules 규칙이다. 지표군 안의 항목과 시간대별 지표군은 각각 동일 가중치다. 기준·입력 순서와 무관하게 학습 30건, 최근 10건 이상에서 구간 종가 전체 방향(±0.08% 횡보)의 동일 단독 1위를 요구한다. 해당 학습 경로 중 다른 일치 경로와의 절대 거리 합이 최소인 실제 한 건을 쓴다. 동률은 좌표 사전순이다. 대표 경로는 비교용이며 가격대 재현율이나 승률이 아니다.
 
 기본 구간은 60·240·720·1440분이다. 별도 지정 구간은 원본 run_id의 후보로 integrated.matched_windows(c, minute_rows, windows)를 실행한다. 반환된 route_lock을 관리자 SQL 매개변수로 select public.precision_save_route($1,$2::jsonb)에 저장한다. 동일 기준의 등록 충돌 시 기존 기록을 조회한다. 재작도는 precision_route_locks에서 market, as_of, minutes로 조회한 payload JSON 파일을 python freeze.py payload.json > comparison.svg 로 렌더링한다. 새 분석 시 revision의 previous와 current, reason을 대조한다. 과거 절대시각의 경로를 새 시각으로 옮겨 쓰지 않는다. 우위 소실 또는 자료 부족 시 좌표를 생성하지 않는다.
+
+### candle-route-1 · BTCUSDT 내일 21시 KST
+정기 실행 또는 precision-analysis.yml의 focus=BTC로 자동 생성한다. precision_candle_routes는 실시간 보조 자료와 확정봉 경로를 구분한다. precision_runs.report의 market_context와 각 후보의 metrics도 함께 확인한다. 기존 route-lock-1의 거래용 통합 검증과 분리한 연구 결과다.
+
+직전 15분 경계 기준 최근 720일의 매일 같은 시각을 검사한다. 각 시점 1·5·15분, 1·4시간, 일봉 250개(15분은 500개)에서 9개 기술 지표군을 다시 계산한다. 체결 매수 비중을 거래량군에 더한다. 엘리엇 유보끼리 거리 0, 유보와 후보 거리는 2다. 각 지표군 내부는 integrated.distance, 54개 군 전체는 동일 가중 RMS 1.75 이하다. 현재와 48시간 이내 및 최근 90일 경계에 걸치는 경로는 제외하고 거리·시각 오름차순으로 48시간 이상 간격을 둔다. 학습 30~70건과 최근 10~30건을 따로 선별한다. 실시간 수급은 표본 선별에 쓰지 않는다.
+
+당일 23시(지났으면 제외), 내일 09시, 21시의 직전 구간 대비 종가 방향을 비교한다. 횡보 ±0.08%, 전체 순서의 단독 1위가 양쪽에서 일치할 때만 freeze.choose의 실제 한 표본을 현재가 기준으로 환산한다. 대표 가격은 정확한 가격 재현율이 아니다. 저장된 payload.points를 재사용하고 세부 경로를 꾸며내지 않는다. revision과 이전 실행을 함께 확인한다. 시세와 자료의 기준 시각을 밝힌다.
