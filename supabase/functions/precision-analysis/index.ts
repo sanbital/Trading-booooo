@@ -5,7 +5,7 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@5.10.0'
 const issuer = 'https://token.actions.githubusercontent.com'
 const keys = createRemoteJWKSet(new URL(issuer + '/.well-known/jwks'))
 const repo = 'sanbital/Trading-booooo'
-const version = 'precision-1.2.0'
+const version = 'precision-1.3.0'
 const out = (x: unknown,status=200) => Response.json(x,{status,headers:{'cache-control':'no-store'}})
 async function db(path:string, body?:unknown) {
   const secret = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -109,8 +109,41 @@ Deno.serve(async req=>{
       count.scenario && count.alternative && count.reference_rule &&
       Number.isFinite(count.ratios?.wave2)
    })
+   const pathsComplete = (row:any) => {
+    const replay = row?.replay ?? row?.benchmark
+    const s = replay?.scenario
+    if(s?.basis!=='interval_close'||s.forecast!=='unranked'||
+       JSON.stringify(s.minutes)!==JSON.stringify(policy.scenario.minutes)||
+       !/^[UDF]{4}$/.test(s.candidate)||s.all?.n!==replay.n||
+       !(s.train?.n>=policy.thresholds.minimum_cases&&s.holdout?.n>=10&&
+         s.train.n+s.holdout.n===s.all.n)) return false
+    const allCounts = {...s.train.counts}
+    for(const [key,n] of Object.entries<number>(s.holdout.counts??{}))
+      allCounts[key]=(allCounts[key]??0)+n
+    if(Object.keys(allCounts).length!==Object.keys(s.all.counts??{}).length||
+       Object.keys(allCounts).some(k=>allCounts[k]!==s.all.counts[k])||
+       s.train.counts?.[s.candidate]!==Math.max(...Object.values<number>(s.train.counts??{})))return false
+    return [s.train,s.holdout,s.all].every(part=>{
+     const pairs=Object.entries<number>(part.counts??{})
+     if(pairs.some(([k,n])=>!/^[UDF]{4}$/.test(k)||!Number.isInteger(n)||n<=0)||
+        pairs.reduce((a,[,n])=>a+n,0)!==part.n||part.steps?.length!==4)return false
+     let eligible=part.n
+     for(let i=0;i<4;i++){
+      const step=part.steps[i]
+      const cumulative=pairs.reduce((a,[k,n])=>a+(k.startsWith(s.candidate.slice(0,i+1))?n:0),0)
+      const individual=pairs.reduce((a,[k,n])=>a+(k[i]===s.candidate[i]?n:0),0)
+      if(step?.eligible!==eligible||step.cumulative!==cumulative||step.individual!==individual||
+         (eligible?(!Number.isFinite(step.conditional)||Math.abs(step.conditional-cumulative/eligible)>1e-9)
+          :step.conditional!==null))return false
+      eligible=cumulative
+     }
+     return part.full===eligible&&Number.isFinite(part.frequency)&&Math.abs(part.frequency-eligible/part.n)<1e-9
+    })
+   }
    const benchmark = report.candidates.find((row:any)=>row.market==='b:BTC')
    for(const c of approved){
+    if(!pathsComplete(benchmark)||!pathsComplete(c)||c.checklist?.['25_전체경로사전검증']?.state!=='완료')
+      return out({error:'scenario'},422)
     if(!wavesComplete(benchmark)||!wavesComplete(c)||c.checklist?.['24_엘리엇파동']?.state!=='완료')
       return out({error:'elliott'},422)
     const t=policy.thresholds, s=c.replay

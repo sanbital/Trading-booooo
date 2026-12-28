@@ -1,3 +1,4 @@
+from scenarios import verified
 from elliott import complete
 from client import POLICY, clean
 
@@ -50,6 +51,9 @@ def audit(c, btc, common):
     for key, frames in [("elliott", f), ("btc_elliott", btc.get("frames", {}))]:
         data[key] = True if all(complete(frames.get(tf, {}).get("elliott"))
                                 for tf in POLICY["frames"]) else None
+    for key, source in [("scenario",r or c.get("benchmark")),
+                        ("btc_scenario",btc.get("replay") or btc.get("benchmark"))]:
+        data[key] = True if verified(source) else None
     core = set(
         "fib_retracement fib_extension fib_time gann_fan gann_eighths gann_time poc vah val hvn lvn vwap anchored_vwap support resistance previous_extremes swing_structure trendline channel reversal breakout false_breakout patterns candles volume_breakout ema ema_slope ema_distance rsi macd bollinger atr adx stoch_rsi obv divergence volume turnover relative_volume turnover_growth".split()
     )
