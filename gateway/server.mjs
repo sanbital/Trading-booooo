@@ -1,3 +1,4 @@
+import { startTransition } from './single-transition.mjs';
 import { protectEntry } from './manual-protection.mjs';
 import { replaceShortExits } from './manual-order-replace.mjs';
 import { assertCancel, cancelShortGroup } from "./manual-order-cancel.mjs";
@@ -3228,6 +3229,17 @@ export async function startServer() {
     onConfig:()=>{futuresReadCache.invalidate('position-mode');futuresReadCache.invalidatePrefix('fees:');},
     readSnapshot:async()=>{const [a,o]=await Promise.all([readFuturesAccountRest(),readFuturesOpenOrdersRest()]);return {account:a.account,orders:o.orders,algos:o.algos};}});
    server.on('close',()=>{futuresAccountStream?.stop();futuresMarketStream?.stop();});
+  }
+  if (FUTURES_STREAM_READS && BINANCE_API_KEY && BINANCE_SECRET_KEY && ORDER_WRITER_REQUIRED &&
+      writerDatabase.url && writerDatabase.key && MANUAL_ORDER_SECRET.length >= 32 && !EXTERNAL_SCHEDULER_ENABLED) {
+    const stopTransition=startTransition(writerDatabase,{
+      account:async()=> (await readFuturesAccountRest()).account,
+      info:binanceFuturesExchangeInfo,
+      public:(name,p)=>publicBinanceFutures('/fapi/v1/'+name,p),
+      request:async(method,path,p)=>(await futuresRequest(method,path,p,{timeoutMs:5000,retryTimestamp:false})).data,
+      claim:claimManualOrder,run:(cmd,fn)=>orderWriterFence.run(cmd,fn)
+    });
+    server.on('close',stopTransition);
   }
   if (EXTERNAL_SCHEDULER_ENABLED) {
     const repository = createSchedulerRepository(writerDatabase);

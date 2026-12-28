@@ -5,6 +5,7 @@ COPY package-lock.json ./package-lock.json
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit
 COPY precision-risk.mjs ./precision-risk.mjs
 COPY server.mjs ./server.mjs
+COPY single-transition.mjs ./single-transition.mjs
 COPY venue-read-cache.mjs ./venue-read-cache.mjs
 COPY futures-account-stream.mjs ./futures-account-stream.mjs
 COPY futures-market-stream.mjs ./futures-market-stream.mjs
