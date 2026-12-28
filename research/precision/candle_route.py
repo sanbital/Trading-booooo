@@ -220,7 +220,11 @@ def fetch_batches(client, jobs):
 def archive(report, client, at):
     # Keep research separate from the underlying execution gates.
     anchor = at // (15 * M) * (15 * M)
-    route = replay(load(anchor, client), anchor)
+    from wave_audit import build, trailing
+    data=load(anchor,client)
+    route=replay(data,anchor)
+    report["wave_audit"]=build(route,data,client)
+    report["wave_actuals"]=trailing(client,anchor)
     btc = next((x for x in report["candidates"] if x["market"] == "b:BTC"), {})
     fields = [
         "depth",
