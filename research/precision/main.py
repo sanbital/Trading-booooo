@@ -370,6 +370,8 @@ if __name__ == "__main__":
         )
         print("Failure", type(e).__name__, getattr(e, "code", None), flush=True)
     if not report["error"]:
+        from freeze import attach
+        attach(report)
         report["markdown"] = render_private(report)
     receipt = client.post(op="store", report=report)
     print(

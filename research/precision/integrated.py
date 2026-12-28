@@ -249,19 +249,19 @@ def distance(now, old):
     if now.keys() != old.keys():
         raise ValueError("groups")
     result = {}
-    for name, values in now.items():
+    for name, values in sorted(now.items()):
         prev = old[name]
         if not values or values.keys() != prev.keys():
             raise ValueError("fields")
         costs = []
-        for k, a in values.items():
+        for k, a in sorted(values.items()):
             b = prev[k]
             if not a or len(a) != len(b):
                 raise ValueError("shape")
             costs.append(
                 sum((numeric(x) - numeric(y)) ** 2 for x, y in zip(a, b)) / len(a)
             )
-        result[name] = math.sqrt(sum(costs) / len(costs))
+        result[name] = math.sqrt(math.fsum(costs) / len(costs))
     return result
 
 
@@ -346,7 +346,7 @@ def match(d, at, current, benchmark, rows):
             if max(costs.values()) > threshold["max_distance"]:
                 rejected["distance"] += 1
                 continue
-            score = math.sqrt(sum(x * x for x in costs.values()) / len(costs))
+            score = math.sqrt(math.fsum(x * x for x in costs.values()) / len(costs))
             pool.append((score, start, i, row["run_id"], costs))
         except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
             rejected["invalid"] += 1
@@ -524,9 +524,17 @@ def matched_windows(c, minute_rows, windows):
             raise ValueError("minute gap")
         paths.append(rows[:, 1:] * live / base)
     cut = proof["train"]
+    from freeze import choose, seal, digest
+    minutes = [w[0] for w in windows]
+    replay = window_replay(paths, windows)
+    ratios = np.round(np.asarray(paths)[:, np.array(minutes)-1, 2] / live, 12)
+    result = choose(ratios, cut, minutes, live)
+    result["windows"] = windows
+    result["minute_data"] = digest(paths)
     return dict(
+        route_lock=seal(c, minutes, result),
         starts=starts,
-        all=window_replay(paths, windows),
+        all=replay,
         train=window_replay(paths[:cut], windows),
         holdout=window_replay(paths[cut:], windows),
     )
