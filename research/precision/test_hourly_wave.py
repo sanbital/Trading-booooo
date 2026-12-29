@@ -59,7 +59,41 @@ class HourlyWave(unittest.TestCase):
             "candidates": [{"market": "b:BTC", "decision": "HOLD"}],
             "recommendations": [],
         }
-        attach(r, Mock(), 500 * HOUR)
+        client = Mock()
+        client.post.return_value = []
+        attach(r, client, 500 * HOUR)
         self.assertTrue(compute.called)
         self.assertEqual(r["recommendations"], [])
         self.assertEqual(r["candidates"][0]["decision"], "HOLD")
+
+    @patch("hourly_wave.render", return_value="report")
+    @patch("hourly_wave.build")
+    def test_question_does_not_reselect(self, compute, render):
+        from unittest.mock import Mock
+
+        c = Mock()
+        at = 500 * HOUR
+        baseline = dict(
+            at=at,
+            n=71,
+            manual_only=True,
+            accepted=[list(range(51)), list(range(51, 71))],
+            trend={"4": {"total": [46, 3, 22]}},
+        )
+        c.post.return_value = [dict(market="b:BTC", run_id="first", analysis=baseline)]
+        for text, tick in [("지금 3파야?", 48140), ("하락이지?", 48300)]:
+            report = dict(
+                question=text,
+                candidates=[dict(market="b:BTC", metrics=dict(live=tick))],
+                hourly_ticks={"b:BTC": at + 1000},
+            )
+            attach(report, c, at + 1000)
+            self.assertEqual(
+                report["hourly_wave"]["b:BTC"],
+                dict(baseline, baseline_run_id="first", live=tick, live_at=at + 1000),
+            )
+        c.post.side_effect = TimeoutError
+        attach(report, c, at + 2000)
+        self.assertIn("error", report["hourly_wave"]["b:BTC"])
+        compute.assert_not_called()
+        c.bars.assert_not_called()
