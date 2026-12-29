@@ -59,13 +59,19 @@ def chunk(job):
     return [[float(r[j]) for j in (0, 1, 2, 3, 4, 5, 7, 9)] for r in rows]
 
 
-def load(at, client=None):
+def load(at, client=None, *, symbol="BTC", screen=False):
+    if symbol != "BTC" and client is None:
+        raise ValueError("symbol requires data client")
     jobs = [("1m", at, 250), ("5m", at, 250)]
+    if screen:
+        jobs = []
     for tf, step in STEPS.items():
         if tf not in CORE:
             continue
         end = at // step * step
         count = N * STEP // step + (504 if tf == "15m" else 250)
+        if screen and tf == "1d":
+            count = 250
         for i in range(0, count, LIMIT):
             jobs.append((tf, end - i * step, min(LIMIT, count - i)))
     data = {k: [] for k in STEPS}
@@ -73,7 +79,7 @@ def load(at, client=None):
         for i, (job, rows) in enumerate(
             zip(
                 jobs,
-                fetch_batches(client, jobs) if client else pool.map(chunk, jobs),
+                fetch_batches(client, jobs, symbol) if client else pool.map(chunk, jobs),
                 strict=True,
             )
         ):
@@ -250,11 +256,11 @@ def replay(data, at):
     return clean(result)
 
 
-def fetch_batches(client, jobs):
+def fetch_batches(client, jobs, symbol="BTC"):
     for start in range(0, len(jobs), 6):
         begin = time.monotonic()
         batch = jobs[start : start + 6]
-        queries = [["b", "BTC", tf, end, n] for tf, end, n in batch]
+        queries = [["b", symbol, tf, end, n] for tf, end, n in batch]
         values = client.data(queries)
         for q, rows in zip(queries, values, strict=True):
             if not rows:
@@ -280,6 +286,8 @@ def archive(report, client, at):
     data=load(anchor,client)
     from pair import evaluate
     pair = evaluate(data,anchor)
+    from weighted import review
+    report["weighted"] = {"b:BTC": review(data, pair)}
     route=replay(data,anchor)
     route["pair"] = pair
     route["aux_frames"]=features(data,anchor,("1m","5m"))

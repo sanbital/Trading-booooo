@@ -381,6 +381,10 @@ if __name__ == "__main__":
                 print("Candle route failed",type(exc).__name__,str(exc)[:65],flush=True)
     from traded_profile import enforce_btc
     enforce_btc(report)
+    if not source and not report["error"]:
+        from weighted import attach as attach_scores, enforce_pair
+        attach_scores(report, client, now)
+        enforce_pair(report)
     receipt = client.post(op="store", report=report)
     if "candle_route_error" in report:
         raise RuntimeError("BTC historical route unavailable")
