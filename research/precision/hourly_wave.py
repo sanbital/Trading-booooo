@@ -459,14 +459,34 @@ def attach(report, client, now):
     at = now // HOUR * HOUR
     rows = {}
     sections = []
+    try:
+        stored = client.post(op="hourly_baseline", at=at)
+        if not isinstance(stored, list):
+            raise ValueError("invalid baseline response")
+        snapshots = {x["market"]: x for x in stored}
+    except Exception:
+        snapshots = None
     for c in sorted(report.get("candidates", []), key=lambda c: c["market"] != "b:BTC"):
         m = c["market"]
         v, s = m.split(":")
         try:
-            r = build(client.bars(v, s, "1h", 9000, now), at)
+            if snapshots is None:
+                raise RuntimeError("baseline unavailable")
+            if m in snapshots:
+                original = snapshots[m]
+                r = dict(original["analysis"])
+                if (
+                    r["at"] != at
+                    or not r["manual_only"]
+                    or r["n"] != sum(map(len, r["accepted"]))
+                ):
+                    raise ValueError("invalid baseline")
+                r["baseline_run_id"] = original["run_id"]
+            else:
+                r = build(client.bars(v, s, "1h", 9000, now), at)
             live = c.get("metrics", {}).get("live")
             ts = report.get("hourly_ticks", {}).get(m)
-            if ts and live and at <= ts and abs(ts - now) < 5 * 60000:
+            if ts and live and at <= ts < at + HOUR and abs(ts - now) < 5 * 60000:
                 r.update(live=live, live_at=ts)
             section = render(m, r)
         except Exception as exc:

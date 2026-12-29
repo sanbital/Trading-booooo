@@ -94,6 +94,11 @@ Deno.serve(async req=>{
      '&market=eq.'+encodeURIComponent(market)+'&id=gt.'+cursor+'&saved_ms=gte.'+(until-9000*hour)+
      '&saved_ms=lte.'+(until-120*hour)+'&order=id.asc&limit=100'))
   }
+  if(body.op==='hourly_baseline'){
+   const at=body.at
+   if(!Number.isSafeInteger(at)||at%3600000!==0||at>Date.now()||at<Date.now()-7200000)return out({},400)
+   return out(await db('precision_hourly_baseline?select=market,run_id,analysis&anchor_ms=eq.'+at))
+  }
   if(body.op==='snapshot'){
    if(!/^[0-9]+-[0-9]+$/.test(body.source)||!/^[A-Z0-9]{1,20}$/.test(body.symbol)||body.symbol==='BTC')
     return out({error:'invalid source'},400)
