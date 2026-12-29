@@ -113,7 +113,7 @@ def attach(report, client, now):
         if market not in reviews:
             try:
                 data = load(anchor, client, symbol=market[2:], screen=True)
-                pair = evaluate(data, anchor)
+                pair = evaluate(data, anchor, listed_only=market != "b:BTC")
                 reviews[market] = dict(review(data, pair), pair=pair)
             except Exception as exc:
                 reviews[market] = dict(
@@ -123,7 +123,20 @@ def attach(report, client, now):
                     score=None,
                     bands={},
                     research_only=True,
-                    reason=type(exc).__name__,
+                    reason=str(exc)
+                    if isinstance(exc, ValueError)
+                    and str(exc)
+                    in {
+                        "insufficient_daily_history",
+                        "daily_gap",
+                        "gap",
+                        "shape gap",
+                        "missing Binance history 15m",
+                        "missing Binance history 1h",
+                        "missing Binance history 4h",
+                        "missing Binance history 1d",
+                    }
+                    else type(exc).__name__,
                 )
         row = reviews[market]
         row["A"] = item.get("decision") == "PASS"

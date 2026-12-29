@@ -21,12 +21,12 @@ def aggregate(frame):
     return bars[grouped.size() == 2].reset_index(drop=True)
 
 
-def lock(data, at, tf):
+def lock(data, at, tf, days=720):
     from candle_route import shape, DAY
 
     current = shape(data, at, (tf,))[tf]
     pool = []
-    for days in range(2, 721):
+    for days in range(2, days + 1):
         if days == 91:
             continue
         t = at - days * DAY
@@ -59,10 +59,18 @@ def resolve(a, b):
     return {1: "LONG", -1: "SHORT"}.get(a, "WAIT") if a == b else "WAIT"
 
 
-def evaluate(data, anchor):
+def evaluate(data, anchor, *, listed_only=False):
     at = anchor // HOUR * HOUR
     sample = {**data, "30m": aggregate(data["15m"])}
-    locked = {tf: lock(sample, at, tf) for tf in PAIR}
+    if listed_only:
+        from candle_route import DAY
+
+        windows = {
+            tf: min(720, (len(sample[tf]) - 73) * STEPS[tf] // DAY) for tf in PAIR
+        }
+        locked = {tf: lock(sample, at, tf, windows[tf]) for tf in PAIR}
+    else:
+        locked = {tf: lock(sample, at, tf) for tf in PAIR}
     cohorts = {tf: validate(sample, at, tf, locked[tf]) for tf in PAIR}
     closes = data["1h"].set_index("t").c
     results = {}
@@ -77,4 +85,7 @@ def evaluate(data, anchor):
         stats.update(locked=digest(locked[tf]), starts=batches)
         results[tf] = stats
     side = resolve(*(results[tf]["direction"] for tf in PAIR))
-    return clean(dict(rule=RULE, at=at, minutes=60, frames=results, side=side))
+    result = dict(rule=RULE, at=at, minutes=60, frames=results, side=side)
+    if listed_only:
+        result["lookback_days"] = windows
+    return clean(result)
