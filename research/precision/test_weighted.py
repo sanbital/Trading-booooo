@@ -75,3 +75,34 @@ class Weighted(TestCase):
         self.assertEqual(json.loads(path.read_text().split("$policy$")[1]), POLICY)
         self.assertEqual(sum(POLICY["weights"].values()), 100)
         self.assertIsNone(POLICY["live_threshold"])
+
+    def test_short_history(self):
+        from candle_route import load, DAY, STEPS
+        from unittest.mock import Mock, patch
+        from pair import evaluate
+
+        at = 20000 * DAY
+        client = Mock()
+
+        def bars(batch):
+            return [
+                [
+                    [end - i * STEPS[tf], 1, 2, 1, 2, 1, 2, 1]
+                    for i in range(min(n, 300 if tf == "1d" else n), 0, -1)
+                ]
+                for _, _, tf, end, n in batch
+            ]
+
+        client.data.side_effect = bars
+        with patch("candle_route.time.sleep"):
+            data = load(at, client, symbol="ALT", screen=True)
+        with (
+            patch("pair.lock", return_value=((), ())),
+            patch("pair.validate", return_value=([], [])),
+        ):
+            row = evaluate(data, at, listed_only=True)
+        self.assertEqual(row["lookback_days"], {"30m": 297, "4h": 286})
+        self.assertEqual(row["side"], "WAIT")
+        client.data.side_effect = lambda batch: [bars(batch)[0][-249:]]
+        with self.assertRaisesRegex(ValueError, "insufficient_daily_history"):
+            load(at, client, symbol="ALT", screen=True)

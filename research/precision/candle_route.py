@@ -65,13 +65,23 @@ def load(at, client=None, *, symbol="BTC", screen=False):
     jobs = [("1m", at, 250), ("5m", at, 250)]
     if screen:
         jobs = []
+    days = 764
+    if screen and symbol != "BTC":
+        end = at // DAY * DAY
+        daily = client.data([["b", symbol, "1d", end, 765]])[0]
+        if not daily or len(daily) < 250:
+            raise ValueError("insufficient_daily_history")
+        if any(row[0] != end - (len(daily)-i)*DAY for i,row in enumerate(daily)):
+            raise ValueError("daily_gap")
+        # Exclude the first, potentially partial listing day.
+        days = len(daily) - 1
     for tf, step in STEPS.items():
         if tf not in CORE:
             continue
         end = at // step * step
         count = N * STEP // step + (504 if tf == "15m" else 250)
-        if screen and tf == "1d":
-            count = 250
+        if screen:
+            count = 250 if tf == "1d" else min(count, days * DAY // step)
         for i in range(0, count, LIMIT):
             jobs.append((tf, end - i * step, min(LIMIT, count - i)))
     data = {k: [] for k in STEPS}
