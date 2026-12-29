@@ -10,12 +10,12 @@ export const MANUAL_MARGIN_FRACTION = 0.40;
 // Single-use dispatch ledger key is part of the commitment. No client override flag.
 export function boundPair(c) {
   if(!c?.order || c.manual_order!==true || c.action!=='create_order' ||
-     Date.now()>=Date.parse('2026-12-29T15:25:00Z')) return false;
+     Date.now()>=Date.parse('2026-12-29T16:35:00Z')) return false;
   const o=c.order;
   const terms=[c.exchange,c.leverage,o.market,o.identifier,o.quantity,o.price,o.stop_price,
     o.side,o.position_side,o.position_effect,o.type];
   return createHash('sha256').update(JSON.stringify(terms)).digest('hex')===
-    '4140c52a1045847a302def947ff24155bc5b420f181a61587cb3c9c8402bbc85';
+    '7cded269a2efc67df08be7ee4d4103dc6c96b60ed3e9cdd2518021909a2f4b67';
 }
 
 export function matchesSingleEntry(command) {
