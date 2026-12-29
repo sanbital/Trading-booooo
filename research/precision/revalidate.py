@@ -41,7 +41,10 @@ def replay_snapshot(client, source, focus, datasets):
         if (not np.isclose(edge, m["shape_24h_training"], atol=1e-10)
                 or not np.allclose(features["distance"], m["distance"], atol=1e-9)):
             raise ValueError("analogue mismatch")
-        side = "LONG" if edge > 0 else "SHORT"
+        from neutral import infer
+        side, proof = infer(d, ids, cut, 24)
+        if side == "WAIT" or proof != m.get("neutral_direction"):
+            raise ValueError("unverified historical direction")
         sample = adverse_sample(d, ids[:cut], side)
         c["frames"] = frames
         if s == "BTC":

@@ -6,6 +6,7 @@ from datetime import datetime
 
 from client import HOUR, POLICY, STEPS, clean, kst, np
 from elliott import complete
+from neutral import RULE, FRAMES as CORE, rank
 
 CFG = POLICY["matching"]
 FRAMES = POLICY["frames"]
@@ -333,21 +334,14 @@ def match(d, at, current, benchmark, rows):
             ):
                 rejected["gap"] += 1
                 continue
-            costs = distance(current["groups"], before["groups"])
             if market == benchmark["market"] and before != btc:
                 raise ValueError("benchmark mismatch")
-            if market != benchmark["market"]:
-                costs.update(
-                    {
-                        "btc:" + k: v
-                        for k, v in distance(benchmark["groups"], btc["groups"]).items()
-                    }
-                )
-            if max(costs.values()) > threshold["max_distance"]:
-                rejected["distance"] += 1
-                continue
-            score = math.sqrt(math.fsum(x * x for x in costs.values()) / len(costs))
-            pool.append((score, start, i, row["run_id"], costs))
+            paths = [tf + "/path" for tf in CORE]
+            def path_score(live, old):
+                a,b = [{k:x["groups"][k] for k in paths} for x in (live,old)]
+                return rank({k.split("/")[0]:v for k,v in distance(a,b).items()})
+            score = max(path_score(current,before),path_score(benchmark,btc))
+            pool.append((score, start, i, row["run_id"], before, btc))
         except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
             rejected["invalid"] += 1
     groups = [[], []]
@@ -362,6 +356,22 @@ def match(d, at, current, benchmark, rows):
             rejected["overlap"] += 1
             continue
         groups[group].append(item)
+    locked_runs = [item[3] for batch in groups for item in batch]
+    validated = [[], []]
+    for batch, accepted in zip(groups, validated):
+        for score,start,i,run_id,before,btc in batch:
+            try:
+                costs = distance(current["groups"], before["groups"])
+                if market != benchmark["market"]:
+                    costs.update({"btc:"+k:v for k,v in
+                                  distance(benchmark["groups"], btc["groups"]).items()})
+                if max(costs.values()) > threshold["max_distance"]:
+                    rejected["distance"] += 1
+                    continue
+                accepted.append((score,start,i,run_id,costs))
+            except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+                rejected["invalid"] += 1
+    groups = validated
     chosen = groups[0] + groups[1]
     indices = [x[2] for x in chosen]
     proof = dict(
@@ -369,6 +379,7 @@ def match(d, at, current, benchmark, rows):
         market=market,
         frames=FRAMES,
         seen=seen,
+        protocol=RULE, locked_runs=locked_runs,
         rejected=dict(rejected),
         split=split,
         train=len(groups[0]),
