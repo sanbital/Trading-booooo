@@ -3,6 +3,10 @@ name: Stage joint surge gateways while trading is paused
 on:
   workflow_dispatch:
     inputs:
+      futures_only:
+        type: boolean
+        default: false
+        description: Deploy only the paused Binance gateway
       release_marker:
         type: string
         required: true
@@ -228,4 +232,6 @@ jobs:
           check_paused
           trap 'check_paused' EXIT
           stage_app "$FUTURES_APP" fly.binance.toml binance_futures
-          stage_app "$UPBIT_APP" fly.toml upbit
+          if [[ "${{ inputs.futures_only }}" != "true" ]]; then
+            stage_app "$UPBIT_APP" fly.toml upbit
+          fi
