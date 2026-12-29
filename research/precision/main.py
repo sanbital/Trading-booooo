@@ -296,6 +296,7 @@ def run(client, at, focus=()):
                 "failures": client.errors,
             },
             market_context=common,
+            hourly_ticks={v+":"+s: ms[v][s].get("ts") for v,s in picks},
             candidates=rows,
             recommendations=recs,
             collection_version="3",
@@ -385,6 +386,9 @@ if __name__ == "__main__":
         from weighted import attach as attach_scores, enforce_pair
         attach_scores(report, client, now)
         enforce_pair(report)
+    if not source:
+        from hourly_wave import attach as attach_hourly
+        attach_hourly(report,client,now)
     receipt = client.post(op="store", report=report)
     if "candle_route_error" in report:
         raise RuntimeError("BTC historical route unavailable")
