@@ -9,6 +9,7 @@ from sources import Feeds, aggressive, add_risk
 from markets import markets, candidates, flow
 from technical import analyze, relative
 from integrated import signature, select_history
+from neutral import infer
 from strategy import plan, simulate, benchmark_paths
 from stop_policy import adverse_sample
 
@@ -92,14 +93,14 @@ def prepare(client, v, s, ms, at, btc, bench, common, feeds, venue_btc):
             if cut
             else None
         )
-        edge = m["shape_24h_training"] or 0
-        if not btc:
-            c["bias"] = "LONG" if edge > 0.001 else "SHORT" if edge < -0.001 else "WAIT"
-        else:
-            c["bias"] = btc["bias"]
-        # Use only the training period to choose a direction. A countertrend
-        # hypothesis is retained as research and cannot pass the alignment gate.
-        side = "LONG" if v == "u" or edge > 0 else "SHORT"
+        side, m["neutral_direction"] = infer(d, ids, cut, 24)
+        c["bias"] = side
+        if side == "WAIT" or (v == "u" and side != "LONG"):
+            c["errors"].append("방향 미확정 또는 현물 매수 조건 미충족")
+            return dict(c, bias="WAIT")
+        if btc and side != btc["bias"]:
+            c["errors"].append("시장 방향 충돌")
+            return dict(c, bias="WAIT")
         try:
             p = plan(f, v, ref["tick"], side, live, adverse_sample(d, ids[:cut], side))
         except ValueError as exc:
@@ -108,8 +109,6 @@ def prepare(client, v, s, ms, at, btc, bench, common, feeds, venue_btc):
             raise
         c["plan"] = p
         p["valid_until"] = kst(at + 65 * M)
-        if side != c["bias"]:
-            c["errors"].append("시장 방향 충돌")
         if (
             s != "BTC"
             and (1 if side == "LONG" else -1) * m["relative_returns"][240] <= 0

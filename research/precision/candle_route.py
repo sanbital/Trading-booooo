@@ -12,6 +12,7 @@ from pathlib import Path
 from client import COLS, HOUR, STEPS, M, clean, kst, np, pd
 from elliott import complete
 from freeze import choose, digest
+from neutral import freeze_matches, RULE, ORDER, consensus
 from integrated import TECH, technical_values
 from technical import analyze
 
@@ -189,21 +190,27 @@ def shape_pool(data, at):
 
 def peers(data, at):
     pool, skipped = shape_pool(data, at)
+    locked = freeze_matches(pool,at)
     current = features(data, at)
     now = groups(current)
-    batches = [[], []]
     distances = dict(pool)
-    for t, _ in pool:
-        try:
-            score = cost(now, groups(features(data, t)))
-        except (ValueError, TypeError, KeyError, ArithmeticError):
-            skipped += 1
-            continue
-        if score <= 1.75:
-            batches[int(t >= at - 90 * DAY)].append((score, t))
-    train, recent = [spaced(b, cap) for b, cap in zip(batches, [70, 30])]
+    train, recent = [], []
+    rejected = []
+    for cohort, accepted in zip(locked,(train,recent)):
+        for score,t in cohort:
+            try:
+                technical = cost(now, groups(features(data, t)))
+            except (ValueError, TypeError, KeyError, ArithmeticError):
+                skipped += 1
+                technical = None
+            if technical is not None and technical <= 1.75:
+                accepted.append((score, t))
+            else:
+                rejected.append(t)
     proof = dict(rule="shape-overlap-1", count=len(pool), checksum=digest(pool),
-                 selected=[dict(at=t, rmse=distances[t]) for _, t in train + recent])
+                 protocol=RULE, order=ORDER, locked=locked, lock_digest=digest(locked),
+                 rejected=rejected, peer_digest=digest([train,recent]),
+                 selected=[dict(at=t, rmse=distances[t]) for _,t in train+recent])
     return current, (train, recent), skipped, proof
 
 
@@ -225,6 +232,11 @@ def replay(data, at):
         "route": None,
         "points": [],
     }
+    if train or recent:
+        c = data["15m"].set_index("t").c
+        if proof.get("protocol") == RULE:
+            outcomes = [float(c.loc[t+45*M]/c.loc[t-15*M]-1) for _,t in train+recent]
+            result["hourly"] = consensus(outcomes[:len(train)], outcomes[len(train):])
     if len(train) >= 30 and len(recent) >= 10:
         d = data["15m"].set_index("t").c
         paths = []
