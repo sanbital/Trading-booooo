@@ -45,7 +45,17 @@ export async function preflight({entry:e,targets}, leverage, read) {
     read('symbol_info',{market}), read('quote',{market})
   ]);
   const p = risk.portfolio_risk;
-  if (!risk.duplicate_check || !risk.account_permissions || !risk.exit_support ||
+  if(pair){
+    // Preserve configured mode, never switch collateral settings. A missing SAPI flag
+    // must be backed by canTrade and a successful native order/test before submission.
+    if(!risk.duplicate_check) throw Error('PAIR_DUPLICATE');
+    if(risk.account_permissions===false||risk.futures_account_enabled!==true)
+      throw Error('PAIR_PERMISSION');
+    if(!risk.exit_support||!risk.liquidation_buffer) throw Error('PAIR_EXITS_OR_BUFFER');
+    if(!p?.budget_available) throw Error('PAIR_MARGIN');
+    if(!p.feasible||!['cross','isolated'].includes(p.margin_mode)) throw Error('PAIR_RISK');
+    if(p.leverage!==leverage) throw Error('PAIR_LEVERAGE');
+  } else if (!risk.duplicate_check || !risk.account_permissions || !risk.exit_support ||
       !risk.liquidation_buffer || !p?.feasible || p.margin_mode !== 'cross' ||
       p.leverage !== leverage) throw Error('MANUAL_SET_ACCOUNT');
   if (!(book.best_bid > targets[0].price && book.best_ask < e.price && book.best_bid <= book.best_ask))

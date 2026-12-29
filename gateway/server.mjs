@@ -1709,8 +1709,14 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
   if (boundPair(manual)) {
     const fees=await binanceFuturesFees(info.symbol);
+    const config=(await futuresRequest('GET','/fapi/v1/symbolConfig',{symbol:info.symbol})).data;
+    const setting=config.find(row=>row.symbol===info.symbol);
+    if (!['ISOLATED','CROSSED'].includes(setting?.marginType) ||
+        Number(setting.leverage)!==openingLeverage) throw Error('PAIR_CONFIG_CHANGED');
     if (dual || !Number.isFinite(fees.maker_pct) || fees.maker_pct<0 || fees.maker_pct>.03)
       throw Error('PAIR_MODE_OR_MAKER_FEE');
+    // Check TRADE permission on the actual futures endpoint without sending a live order.
+    await futuresRequest('POST','/fapi/v1/order/test',conformed.order,{timeoutMs:5000});
   }
   if (manual && matchesSingleEntry(manual)) {
     const config = (await futuresRequest('GET','/fapi/v1/symbolConfig',{symbol:info.symbol})).data;
@@ -2769,6 +2775,7 @@ async function handleCommand(command) {
           acct.positions.push({symbol,positionAmt:'0',leverage:setting.leverage,isolated:setting.marginType==='ISOLATED'});
         }
         const assessment=futuresScenario(command,acct,pending,info,tiers.data,mode.data.dualSidePosition,manual && FUTURES_STREAM_READS);
+        if(command.manual_lots) assessment.futures_account_enabled=assessment.account_permissions;
         if (typeof permissions?.data?.enableFutures==='boolean') {
           assessment.account_permissions &&= permissions.data.enableFutures;
         } else delete assessment.account_permissions;
