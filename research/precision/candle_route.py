@@ -119,7 +119,7 @@ def features(data, at, frames_used=CORE):
     return frames
 
 
-def groups(frames):
+def groups(frames, *, include_taker=True):
     result = {}
     for tf, frame in frames.items():
         for family, keys in TECH.items():
@@ -133,7 +133,7 @@ def groups(frames):
                     if not complete(wave):
                         raise ValueError("invalid wave")
                 g[key] = technical_values(key, frame, tf)
-            if family == "volume":
+            if family == "volume" and include_taker:
                 g["taker_share"] = [float(frame["taker_share"]) * 4]
             result[tf + "/" + family] = g
     return result
