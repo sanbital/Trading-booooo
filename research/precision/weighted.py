@@ -1,8 +1,9 @@
 """Technical screening. Pair disagreement can only demote a decision."""
 
 import json
-from pathlib import Path
 from fractions import Fraction
+from pathlib import Path
+
 from client import HOUR
 from pair import aggregate, evaluate
 
@@ -79,8 +80,9 @@ def score(frames, side):
     )
 
 
-def review(data, pair):
+def review(data, pair, market="b:BTC"):
     from candle_route import features
+    from empirical import apply_model
 
     side = pair["side"]
     row = dict(
@@ -92,13 +94,15 @@ def review(data, pair):
         research_only=True,
     )
     if side == "WAIT":
-        return dict(row, reason="no_consensus")
+        return apply_model(
+            market, dict(row, reason="no_consensus"), pair.get("frames", {})
+        )
     s = {"LONG": 1, "SHORT": -1}[side]
     if any(pair["frames"][tf]["direction"] != s for tf in ("4h", "30m")):
         raise ValueError("pair mismatch")
     sample = {**data, "30m": aggregate(data["15m"])}
     row.update(score(features(sample, pair["at"], FRAMES), side))
-    return row
+    return apply_model(market, row, pair["frames"])
 
 
 def attach(report, client, now):
@@ -114,7 +118,7 @@ def attach(report, client, now):
             try:
                 data = load(anchor, client, symbol=market[2:], screen=True)
                 pair = evaluate(data, anchor, listed_only=market != "b:BTC")
-                reviews[market] = dict(review(data, pair), pair=pair)
+                reviews[market] = dict(review(data, pair, market), pair=pair)
             except Exception as exc:
                 reviews[market] = dict(
                     rule=POLICY["rule"],
@@ -144,7 +148,11 @@ def attach(report, client, now):
             row.get("reason")
             or f"{row['score']}점 · {','.join(k for k, v in row['bands'].items() if v) or '기준 미달'}"
         )
-        report["markdown"] += f"\n{market} 기술 평가 전용 · {row['side']} · {result}\n"
+        if row.get("empirical", {}).get("score") is not None:
+            result += f" · 검증 미통과 비교용 {row['empirical']['score']}점"
+        report["markdown"] += (
+            f"\n{market} 기술 평가 전용 · {row['rule']} · {row['side']} · {result}\n"
+        )
 
 
 def enforce_pair(report):

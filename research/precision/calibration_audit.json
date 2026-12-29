@@ -1,0 +1,142 @@
+{
+  "bootstrap_pct": {
+    "new_ev": [
+      -0.37119,
+      -0.06269
+    ],
+    "new_minus_old": [
+      -0.31482,
+      -0.01193
+    ]
+  },
+  "train": {
+    "all": {
+      "n": 2324,
+      "wins": 980,
+      "win_pct": 42.17,
+      "ev_pct": -0.10868,
+      "drawdown_per_notional": 263.493,
+      "losing_hours": 13
+    },
+    "old": {
+      "n": 592,
+      "wins": 230,
+      "win_pct": 38.85,
+      "ev_pct": -0.10114,
+      "drawdown_per_notional": 64.9709,
+      "losing_hours": 10
+    },
+    "new": {
+      "n": 581,
+      "wins": 261,
+      "win_pct": 44.92,
+      "ev_pct": -0.06496,
+      "drawdown_per_notional": 50.4838,
+      "losing_hours": 8
+    }
+  },
+  "holdout": {
+    "all": {
+      "n": 563,
+      "wins": 207,
+      "win_pct": 36.77,
+      "ev_pct": -0.12231,
+      "drawdown_per_notional": 69.9681,
+      "losing_hours": 11
+    },
+    "old": {
+      "n": 155,
+      "wins": 62,
+      "win_pct": 40.0,
+      "ev_pct": -0.0578,
+      "drawdown_per_notional": 8.9972,
+      "losing_hours": 18
+    },
+    "new": {
+      "n": 109,
+      "wins": 37,
+      "win_pct": 33.94,
+      "ev_pct": -0.21249,
+      "drawdown_per_notional": 23.1614,
+      "losing_hours": 7
+    }
+  },
+  "BTC": {
+    "all": {
+      "n": 137,
+      "wins": 49,
+      "win_pct": 35.77,
+      "ev_pct": -0.06011,
+      "drawdown_per_notional": 10.1821,
+      "losing_hours": 11
+    },
+    "old": {
+      "n": 40,
+      "wins": 18,
+      "win_pct": 45.0,
+      "ev_pct": 0.05953,
+      "drawdown_per_notional": 3.0365,
+      "losing_hours": 6
+    },
+    "new": {
+      "n": 29,
+      "wins": 14,
+      "win_pct": 48.28,
+      "ev_pct": -0.01914,
+      "drawdown_per_notional": 2.5158,
+      "losing_hours": 5
+    }
+  },
+  "ETH": {
+    "all": {
+      "n": 180,
+      "wins": 63,
+      "win_pct": 35.0,
+      "ev_pct": -0.11229,
+      "drawdown_per_notional": 21.9165,
+      "losing_hours": 8
+    },
+    "old": {
+      "n": 53,
+      "wins": 22,
+      "win_pct": 41.51,
+      "ev_pct": -0.03795,
+      "drawdown_per_notional": 3.6007,
+      "losing_hours": 5
+    },
+    "new": {
+      "n": 29,
+      "wins": 11,
+      "win_pct": 37.93,
+      "ev_pct": 0.02682,
+      "drawdown_per_notional": 2.3668,
+      "losing_hours": 7
+    }
+  },
+  "SOL": {
+    "all": {
+      "n": 246,
+      "wins": 95,
+      "win_pct": 38.62,
+      "ev_pct": -0.16429,
+      "drawdown_per_notional": 41.3594,
+      "losing_hours": 9
+    },
+    "old": {
+      "n": 62,
+      "wins": 22,
+      "win_pct": 35.48,
+      "ev_pct": -0.15046,
+      "drawdown_per_notional": 9.3349,
+      "losing_hours": 13
+    },
+    "new": {
+      "n": 51,
+      "wins": 12,
+      "win_pct": 23.53,
+      "ev_pct": -0.45851,
+      "drawdown_per_notional": 23.3839,
+      "losing_hours": 9
+    }
+  }
+}
