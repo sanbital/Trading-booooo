@@ -30,16 +30,24 @@ def level(frames, side):
     for p in sorted({p for p, _, _ in pool}):
         if not 0.0025 <= sign * (p / base - 1) <= 0.02:
             continue
-        near = [v for v in pool if abs(v[0] / p - 1) <= 0.001]
+        near = sorted({v for v in pool if abs(v[0] / p - 1) <= 0.001})
+        frames_hit = sorted({tf for _, tf, _ in near})
+        if len(frames_hit) < 2:
+            continue
         n = len({k for _, _, k in near})
         if n >= 2 and any(k in ("fib","structure") for _,_,k in near):
             picks.append(
-                (-n, -len({tf for _, tf, _ in near}), abs(p / base - 1), p, near)
+                (-len(frames_hit), -n, abs(p / base - 1), p, near)
             )
     if not picks:
         return None
     _, _, _, p, near = min(picks)
-    return {"price": p, "near": near}
+    return {
+        "price": p, "near": near,
+        "frames": [tf for tf in TF if any(v[1] == tf for v in near)],
+        "zone": [min(v[0] for v in near), max(v[0] for v in near)],
+        "families": sorted({v[2] for v in near}),
+    }
 
 
 def first(mask):

@@ -35,7 +35,7 @@ class CandleRouteTests(TestCase):
         with (
             patch("candle_route.features", return_value={"15m": {"close": 100}}),
             patch("candle_route.groups", return_value={}),
-            patch("candle_route.peers", return_value=([train, recent], 0)),
+            patch("candle_route.peers", return_value=({"15m": {"close": 100}}, [train, recent], 0, {})),
         ):
             x = replay(d, t)
             self.assertEqual(x["route"], "UDU")
@@ -43,3 +43,28 @@ class CandleRouteTests(TestCase):
             self.assertEqual(x, replay(d, t))
             d["15m"].loc[121::4, "c"] = 98
             self.assertEqual(replay(d, t)["points"], [])
+
+    def test_shape_is_point_in_time_and_all_four_are_required(self):
+        import numpy as np
+        from candle_route import CORE, STEPS, shape
+        at = 200 * 86400000
+        data = {tf: pd.DataFrame(dict(
+            t=at + np.arange(-73, 1) * STEPS[tf],
+            c=100 + np.sin(np.arange(74))
+        )) for tf in CORE}
+        before = shape(data, at)
+        self.assertEqual(set(before), set(CORE))
+        for tf in CORE:
+            data[tf].loc[73, "c"] = 100000
+            np.testing.assert_array_equal(before[tf], shape(data, at)[tf])
+        data["4h"] = data["4h"].drop(index=30)
+        with self.assertRaises(ValueError):
+            shape(data, at)
+
+    def test_one_bad_timeframe_cannot_hide_in_average(self):
+        import numpy as np
+        from candle_route import CORE, shape_pool
+        a = {tf: np.zeros(7) for tf in CORE}
+        b = dict(a, **{"1d":np.full(7, 1.76)})
+        with patch("candle_route.N", 1), patch("candle_route.shape", side_effect=[a,b]):
+            self.assertEqual(shape_pool({}, 0), ((), 0))

@@ -148,29 +148,68 @@ def checkpoints(at):
     ]
 
 
-def peers(data, at, now):
-    # No forward data are read during selection.
-    batches = [[], []]
-    skipped = 0
+def shape(data, at):
+    """Only trailing prices enter the first pass, even for the live anchor."""
+    out = {}
+    for tf in CORE:
+        step = STEPS[tf]
+        end = at // step * step
+        frame = data[tf]
+        pos = frame.t.searchsorted(end)
+        sample = frame.iloc[max(0, pos - 73):pos]
+        if not np.array_equal(sample.t.to_numpy(), end - np.arange(73, 0, -1) * step):
+            raise ValueError("shape gap")
+        close = sample.c.to_numpy(dtype=float)
+        if not (np.isfinite(close).all() and (close > 0).all()):
+            raise ValueError("shape price")
+        lag = np.array([1, 3, 6, 12, 24, 48, 72])
+        vol = max(1e-6, np.diff(np.log(close)).std(ddof=1))
+        out[tf] = np.log(close[-1] / close[-1 - lag]) / (vol * np.sqrt(lag))
+    return out
+
+
+def shape_pool(data, at):
+    now = shape(data, at)
+    candidates = []
+    missing = 0
     for j in range(2, 2 * N + 1):
         t = at - j * DAY
         if t < at - 90 * DAY < t + STEP:
             continue
         try:
-            g = groups(features(data, t))
-            score = cost(now, g)
+            old = shape(data, t)
+            errors = {tf: float(np.sqrt(np.mean((now[tf] - old[tf]) ** 2))) for tf in CORE}
+        except (ValueError, KeyError, ArithmeticError):
+            missing += 1
+            continue
+        if all(v <= 1.75 for v in errors.values()):
+            candidates.append((t, errors))
+    return tuple(candidates), missing
+
+
+def peers(data, at):
+    pool, skipped = shape_pool(data, at)
+    current = features(data, at)
+    now = groups(current)
+    batches = [[], []]
+    distances = dict(pool)
+    for t, _ in pool:
+        try:
+            score = cost(now, groups(features(data, t)))
         except (ValueError, TypeError, KeyError, ArithmeticError):
             skipped += 1
             continue
         if score <= 1.75:
             batches[int(t >= at - 90 * DAY)].append((score, t))
-    return [spaced(b, cap) for b, cap in zip(batches, [70, 30])], skipped
+    train, recent = [spaced(b, cap) for b, cap in zip(batches, [70, 30])]
+    proof = dict(rule="shape-overlap-1", count=len(pool), checksum=digest(pool),
+                 selected=[dict(at=t, rmse=distances[t]) for _, t in train + recent])
+    return current, (train, recent), skipped, proof
 
 
 def replay(data, at):
-    current = features(data, at)
     minutes = checkpoints(at)
-    (train, recent), skipped = peers(data, at, groups(current))
+    current, (train, recent), skipped, proof = peers(data, at)
     result = {
         "rule": "fractal-first-1",
         "market": "b:BTC",
@@ -181,6 +220,7 @@ def replay(data, at):
         "train_peers": train,
         "recent_peers": recent,
         "skipped": skipped,
+        "shape_selection": proof,
         "state": "insufficient",
         "route": None,
         "points": [],
