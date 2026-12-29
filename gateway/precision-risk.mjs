@@ -4,11 +4,15 @@ const positive = x => number(x) && +x > 0;
 const round = x => +x.toFixed(8);
 const requireData = condition => { if (!condition) throw Error("PRECISION_EVIDENCE_INCOMPLETE"); };
 
-export function validateScenario({ exchange, symbol, entry, stop, side, targets }) {
+export function validateScenario({ exchange, symbol, entry, stop, side, targets, manual_lots }) {
   requireData(['binance_futures','upbit'].includes(exchange) && /^[A-Z0-9]{1,20}$/.test(symbol)
     && typeof symbol==='string' && positive(entry) && positive(stop)
     && ['SHORT','LONG'].includes(side) && (exchange!=='upbit'||side==='LONG')
-    && Array.isArray(targets) && targets.length===3 && targets.every(positive));
+    && Array.isArray(targets) && targets.every(positive)
+    && (manual_lots===undefined?targets.length===3:
+       exchange==='binance_futures' && side==='SHORT' && targets.length===2 &&
+       Array.isArray(manual_lots) && manual_lots.length===2 &&
+       manual_lots.every(x=>Number.isFinite(x)&&x>0)));
   const sign=side==='LONG'?1:-1;
   requireData(sign*(entry-stop)>0 && targets.every((t,i)=>sign*(t-(i?targets[i-1]:entry))>0));
 }
@@ -27,7 +31,8 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
   const pos=rows[0];
   const leverage=Number(pos?.leverage);
   requireData(Number.isInteger(leverage)&&leverage>0 && typeof pos.isolated==='boolean');
-  const quantity=Math.floor((0.4*equity*leverage/input.entry)/info.quantity_step)*info.quantity_step;
+  const sizes=input.manual_lots;
+  const quantity=sizes?sizes[0]+sizes[1]:Math.floor((0.4*equity*leverage/input.entry)/info.quantity_step)*info.quantity_step;
   const exposure=quantity*input.entry;
   const loss=quantity*Math.abs(input.entry-input.stop);
   const bracket=brackets.find(r=>r.symbol===symbol)?.brackets?.find(
@@ -45,9 +50,11 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
   const buffer=Math.min(exposure/leverage, equity-account.totalMaintMargin-stress)-required-risk;
   const ok=quantity>=info.min_quantity && quantity<=Math.min(info.max_quantity,info.market_max_quantity)
     && exposure>=info.min_notional && input.targets.every((t,i)=>{
-      const size=Math.floor(quantity*[.4,.35,.25][i]/info.quantity_step)*info.quantity_step;
-      return size>=info.min_quantity && size*t>=info.min_notional;
+      const size=sizes?sizes[i]:Math.floor(quantity*[.4,.35,.25][i]/info.quantity_step)*info.quantity_step;
+      return Math.abs(size/info.quantity_step-Math.round(size/info.quantity_step))<1e-7 && size>=info.min_quantity && size*t>=info.min_notional;
     });
+  // Post-only entry fee reserve. Retain full round-trip stress for liquidation.
+  const fundingNeeded=exposure/leverage+exposure*(sizes ? .0003 : .002);
   const unique=rows.every(p=>+p.positionAmt===0)
     && ![...pending.orders,...pending.algos].some(r=>r.symbol===symbol);
   const types=info.raw.orderTypes;
@@ -60,10 +67,10 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
     portfolio_risk:{basis:'configured_leverage',leverage,margin_mode:pos.isolated?'isolated':'cross',
       notional_per_equity:round(exposure/equity),margin_fraction:round(exposure/leverage/equity),
       stop_plus_existing_5pct_shock:round((stress+risk)/equity),estimated_buffer_fraction:round(buffer/equity),
-      budget_available:free>=exposure/leverage+exposure*.002, valid_lots:ok,
+      budget_available:free>=fundingNeeded, valid_lots:ok,
       within_bracket:leverage<=bracket.initialLeverage, symbol_held:rows.some(p=>+p.positionAmt!==0),
       symbol_pending:[...pending.orders,...pending.algos].some(r=>r.symbol===symbol),
-      feasible:ok && free>=exposure/leverage+exposure*.002 && leverage<=bracket.initialLeverage && buffer>0},
+      feasible:ok && free>=fundingNeeded && leverage<=bracket.initialLeverage && buffer>0},
     observed_at:Date.now()
   };
 }

@@ -39,3 +39,10 @@ test('KRW review never approves automatic protective exits',()=>{
  assert.equal(x.exit_support,false);
  assert.equal(x.duplicate_check,true);
 });
+test('two explicit maker exit lots use the actual exposure and check fee capacity',()=>{
+ const plan={...q,targets:[99,98],manual_lots:[1.25,1.75]};
+ assert.equal(check(a,o,plan).portfolio_risk.notional_per_equity,.3);
+ assert.equal(check({...a,availableBalance:30},o,plan).portfolio_risk.feasible,false);
+ assert.equal(check(a,o,{...plan,manual_lots:[1.251,1.749]}).portfolio_risk.feasible,false);
+ assert.throws(()=>check(a,o,{...plan,manual_lots:[1]}));
+});

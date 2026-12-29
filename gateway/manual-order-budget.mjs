@@ -7,6 +7,17 @@ export const MANUAL_MARGIN_FRACTION = 0.40;
 // Expiring commitment to ONE explicitly confirmed post-only entry. The private
 // client identifier is also the permanent primary key of manual_order_dispatches.
 // The command carries no configurable cap or override flag.
+// Single-use dispatch ledger key is part of the commitment. No client override flag.
+export function boundPair(c) {
+  if(!c?.order || c.manual_order!==true || c.action!=='create_order' ||
+     Date.now()>=Date.parse('2026-12-29T15:25:00Z')) return false;
+  const o=c.order;
+  const terms=[c.exchange,c.leverage,o.market,o.identifier,o.quantity,o.price,o.stop_price,
+    o.side,o.position_side,o.position_effect,o.type];
+  return createHash('sha256').update(JSON.stringify(terms)).digest('hex')===
+    '4140c52a1045847a302def947ff24155bc5b420f181a61587cb3c9c8402bbc85';
+}
+
 export function matchesSingleEntry(command) {
   const {exchange, leverage, order:o} = command;
   if (Date.now() >= Date.parse('2026-12-27T12:35:00Z') ||
@@ -104,6 +115,12 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   const equity = Number(portfolio.total_equity_quote);
   const available = Number(portfolio.available_quote);
   const single = matchesSingleEntry(command);
+  if (boundPair(command)) {
+    if (!portfolio.positions_complete || portfolio.positions.length || pendingRows.length ||
+        equity<newMargin || available<newMargin+order.quantity*order.price*.0003)
+      refuse('MANUAL_PAIR_ACCOUNT_CHANGED');
+    return true;
+  }
   const fraction = single ? 0.80 : MANUAL_MARGIN_FRACTION;
   if (single && (existingMargin !== 0 || portfolio.positions_complete !== true ||
       Math.floor(equity * fraction * command.leverage / order.price) !== order.quantity ||
@@ -119,6 +136,8 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
 // exchange-lot-rounded symbol allocation. Fixed engine slots stay unchanged.
 export function allocationFloor(command, portfolio, info) {
   const o=command?.order;
+  if(boundPair(command) && info.symbol===o.market && info.quote_asset==='USDT')
+    return o.quantity*o.price/command.leverage;
   if(!o?.identifier?.startsWith('tb-manual-eq40-')) return null;
   if(command.manual_order!==true || command.exchange!=='binance_futures' ||
      command.action!=='create_order' || o.position_effect!=='OPEN' || o.position_side!=='LONG' ||

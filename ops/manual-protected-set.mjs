@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { assertManualOrder } from '../gateway/manual-order-authority.mjs';
-import { matchesSingleEntry } from '../gateway/manual-order-budget.mjs';
+import { boundPair, matchesSingleEntry } from '../gateway/manual-order-budget.mjs';
 import { verifyManualStop, manualStop } from '../gateway/manual-order-entry.mjs';
 
 export function validateSet(input, exchange, leverage) {
@@ -8,7 +8,8 @@ export function validateSet(input, exchange, leverage) {
   const base = {exchange, manual_order:true, action:'create_order'};
   const command = {...base, order:entry, leverage};
   assertManualOrder(command);
-  if (!matchesSingleEntry(command) || !Array.isArray(targets) || targets.length !== 3)
+  const pair=boundPair(command);
+  if ((!pair && !matchesSingleEntry(command)) || !Array.isArray(targets) || targets.length !== (pair?2:3))
     throw Error('MANUAL_SET_NOT_AUTHORIZED');
   const ids = new Set();
   let remaining = entry.quantity;
@@ -16,23 +17,31 @@ export function validateSet(input, exchange, leverage) {
   for (const t of targets) {
     assertManualOrder({...base, order:t});
     if (t.entry_identifier !== entry.identifier || t.market !== entry.market ||
-        t.type !== 'TAKE_PROFIT' || ids.has(t.identifier) || !Number.isInteger(t.quantity) ||
+        t.type !== 'TAKE_PROFIT' || ids.has(t.identifier) || (!pair && !Number.isInteger(t.quantity)) ||
         !(t.price < above)) throw Error('MANUAL_SET_INVALID_TARGET');
     ids.add(t.identifier);
     remaining -= t.quantity;
     above = t.price;
   }
-  if (remaining !== 0) throw Error('MANUAL_SET_INVALID_SIZE');
+  if (Math.abs(remaining)>1e-12) throw Error('MANUAL_SET_INVALID_SIZE');
   const split = targets.map(t=>[t.identifier,t.quantity,t.price]);
+  if (pair) {
+    if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
+        '826f2a00754857775de7f240a458672b1f61af385d50050517815ef0fa85dc95') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
+    return;
+  }
   if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
       '6cf56bae2e547a43c466a5bae986be073fbae183ce2ea2dc54a2a36cdfb7eafa') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
 }
 
 export async function preflight({entry:e,targets}, leverage, read) {
   const market = e.market;
+  const pair=targets.length===2;
+  if(pair) validateSet({entry:e,targets},'binance_futures',leverage);
   const [risk, info, book] = await Promise.all([
     read('precision_risk', {symbol:market.slice(0,-4), entry:e.price, stop:e.stop_price,
-      side:'SHORT', targets:targets.map(t=>t.price)}),
+      side:'SHORT', targets:targets.map(t=>t.price),
+      ...(pair?{manual_lots:targets.map(t=>t.quantity)}:{})}),
     read('symbol_info',{market}), read('quote',{market})
   ]);
   const p = risk.portfolio_risk;
@@ -41,7 +50,7 @@ export async function preflight({entry:e,targets}, leverage, read) {
       p.leverage !== leverage) throw Error('MANUAL_SET_ACCOUNT');
   if (!(book.best_bid > targets[0].price && book.best_ask < e.price && book.best_bid <= book.best_ask))
     throw Error('MANUAL_SET_PRICE_MOVED');
-  if (info.quantity_step !== 1 || e.quantity > info.market_max_quantity ||
+  if (info.quantity_step !== (pair ? .001 : 1) || e.quantity > info.market_max_quantity ||
       !info.raw.orderTypes.includes('TAKE_PROFIT') || targets.some(t=>
         t.quantity < info.min_quantity || t.quantity*t.price < info.min_notional ||
         !(Math.abs(t.price/info.price_tick - Math.round(t.price/info.price_tick)) < 1e-8)))
