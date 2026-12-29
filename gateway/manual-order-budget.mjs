@@ -114,3 +114,22 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   if (newMargin > available + 1e-8) refuse('MANUAL_AVAILABLE_MARGIN_EXCEEDED');
   return true;
 }
+
+// For a signed allocation order, the independent lower bound is exactly the
+// exchange-lot-rounded symbol allocation. Fixed engine slots stay unchanged.
+export function allocationFloor(command, portfolio, info) {
+  const o=command?.order;
+  if(!o?.identifier?.startsWith('tb-manual-eq40-')) return null;
+  if(command.manual_order!==true || command.exchange!=='binance_futures' ||
+     command.action!=='create_order' || o.position_effect!=='OPEN' || o.position_side!=='LONG' ||
+     o.side!=='BUY'||o.type!=='LIMIT'||o.time_in_force!=='GTC'||o.market!==info.symbol||
+     info.quote_asset!=='USDT'||!positive(info.quantity_step)||!positive(o.price)||
+     !Number.isInteger(command.leverage)|| command.leverage<1||command.leverage>20||
+     portfolio?.positions_complete!==true||!Array.isArray(portfolio.positions)||
+     portfolio.positions.some(p=>p.market===o.market)||!positive(portfolio.total_equity_quote))
+    refuse('MANUAL_ALLOCATION_EVIDENCE');
+  const lots=Math.floor(portfolio.total_equity_quote*MANUAL_MARGIN_FRACTION*command.leverage/o.price/info.quantity_step);
+  const exact=Number((lots*info.quantity_step).toFixed(12));
+  if(!Number.isSafeInteger(lots)||lots<1||o.quantity!==exact)refuse('MANUAL_ALLOCATION_MISMATCH');
+  return exact*o.price/command.leverage;
+}

@@ -41,6 +41,8 @@ async function signedRead(action, extra = {}) {
       'x-gateway-nonce': nonce, 'x-gateway-signature': signature,
     } });
   const data = await response.json();
+  if(action==='get_order' && !response.ok && String(data?.code)==='-2013')
+    throw Error('BINANCE_ORDER_NOT_FOUND');
   if (!response.ok || data?.ok !== true) throw Error(`MANUAL_READ_FAILED_${response.status}`);
   return data.result;
 }
@@ -119,6 +121,17 @@ if (input.type==='EQUITY_LIMIT_LONG'||input.type==='VERIFY_LONG_LIMIT') {
   const {market,identifier}=input;
   let expected=input;
   if(input.type==='EQUITY_LIMIT_LONG'){
+    if(input.prior_identifier!==undefined){
+      if(!/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(input.prior_identifier))throw Error('INVALID_PRIOR_ID');
+      try {
+        await signedRead('get_order',{market,identifier:input.prior_identifier});
+        throw Error('PREVIOUS_ORDER_EXISTS');
+      } catch(e){
+        if(e.message!=='BINANCE_ORDER_NOT_FOUND')throw e;
+        console.log('PRIOR_ID_NOT_FOUND_ON_EXCHANGE');
+      }
+      delete input.prior_identifier;
+    }
     const [portfolio,pending,info]=await Promise.all([
       signedRead('p10_portfolio',{force_rest:true}), signedRead('v18_open_orders',{force_rest:true}),
       signedRead('symbol_info',{market})]);

@@ -17,3 +17,15 @@ test('readback binds exact limit and ID',()=>{
  assert.equal(confirmLong(r,o).verified_status,'NEW');
  assert.throws(()=>confirmLong({...r,client_order_id:'other'},o));
 });
+
+import {allocationFloor} from '../gateway/manual-order-budget.mjs';
+test('independent minimum binds full allocation to flat account and signed intent',()=>{
+ const order=make({identifier:'tb-manual-eq40-unittest'});
+ const cmd={manual_order:true,exchange:p.exchange,action:'create_order',order,leverage:15};
+ assert.equal(allocationFloor(cmd,p,info),84);
+ assert.equal(allocationFloor(null,p,info),null);
+ assert.equal(allocationFloor({...cmd,order:make()},p,info),null);
+ for(const quantity of [.001,.041,.043])assert.throws(()=>allocationFloor({...cmd,order:{...order,quantity}},p,info));
+ assert.throws(()=>allocationFloor({...cmd,manual_order:false},p,info));
+ assert.throws(()=>allocationFloor(cmd,{...p,positions:[{market:order.market}]},info));
+});

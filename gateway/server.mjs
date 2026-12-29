@@ -8,7 +8,7 @@ import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
 import { assertManualOrder, assertManualSignature, isManualOrder } from "./manual-order-authority.mjs";
-import { assertManualSymbolBudget, MANUAL_MARGIN_FRACTION, matchesSingleEntry } from "./manual-order-budget.mjs";
+import { allocationFloor, assertManualSymbolBudget, MANUAL_MARGIN_FRACTION, matchesSingleEntry } from "./manual-order-budget.mjs";
 import {createVenueReadCache} from './venue-read-cache.mjs';
 import {startAccountStream,conservativeStreamAccount} from './futures-account-stream.mjs';
 import {startExecutionStreams} from './futures-market-stream.mjs';
@@ -1691,7 +1691,7 @@ async function manualEntryEvidence(command, dual, info) {
   });
 }
 
-async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverage = null, accountStream = null, manual = null) {
+async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverage = null, accountStream = null, manual = null, manualPortfolio = null) {
   const [info,dual] = await Promise.all([binanceFuturesExchangeInfo(payload.market),futuresPositionSideDual()]);
   const intent = resolveFuturesIntent(payload);
   const openingLeverage = intent.effect === "OPEN"
@@ -1703,7 +1703,7 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
     info,
     dual,
     openingLeverage ?? DEFAULT_FUTURES_LEVERAGE,
-    scoped ? 0 : FUTURES_MIN_ENTRY_MARGIN_USDT,
+    scoped ? 0 : (allocationFloor(manual, manualPortfolio, info) ?? FUTURES_MIN_ENTRY_MARGIN_USDT),
   );
   // Leverage is a property of the symbol, not of the order, so it must be in place before
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
@@ -2723,7 +2723,7 @@ async function manualCreateOrder(command) {
   if (command.order.type === 'TAKE_PROFIT') return manualProfitOrder(command);
   return futures
     ? binanceFuturesCreateOrder(command.order, command.order.stop_price ? 0 : 2500, command.leverage,
-      null, command.order.position_effect === 'OPEN' ? command : null)
+      null, command.order.position_effect === 'OPEN' ? command : null, portfolio)
     : upbitCreateOrder(command.order, 2500);
 }
 
