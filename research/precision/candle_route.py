@@ -65,7 +65,7 @@ def load(at, client=None):
         if tf not in CORE:
             continue
         end = at // step * step
-        count = N * STEP // step + (500 if tf == "15m" else 250)
+        count = N * STEP // step + (504 if tf == "15m" else 250)
         for i in range(0, count, LIMIT):
             jobs.append((tf, end - i * step, min(LIMIT, count - i)))
     data = {k: [] for k in STEPS}
@@ -149,10 +149,10 @@ def checkpoints(at):
     ]
 
 
-def shape(data, at):
+def shape(data, at, frames=CORE):
     """Only trailing prices enter the first pass, even for the live anchor."""
     out = {}
-    for tf in CORE:
+    for tf in frames:
         step = STEPS[tf]
         end = at // step * step
         frame = data[tf]
@@ -278,12 +278,17 @@ def archive(report, client, at):
     from conditional import validate
     from traded_profile import verify, read_tape, gate, render
     data=load(anchor,client)
+    from pair import evaluate
+    pair = evaluate(data,anchor)
     route=replay(data,anchor)
+    route["pair"] = pair
     route["aux_frames"]=features(data,anchor,("1m","5m"))
     paths=list(get_paths(route,client))
     report["wave_audit"]=build(route,data,client,paths)
     report["conditional"]=validate(route,data,paths)
     check = verify(route,report["conditional"]["payload"],read_tape(client,anchor))
+    if pair["side"] == "WAIT":
+        check["blockers"].append("pair/no_consensus")
     report["fractal_first"]=dict(payload=check,checksum=digest(check))
     gate(report["wave_audit"],check)
     report["wave_actuals"]=trailing(client,anchor)
@@ -309,6 +314,7 @@ def archive(report, client, at):
         "auxiliary": aux,
     }
     report["markdown"]+="\n\n"+render(report["wave_audit"],check)+"\n"
+    report["markdown"] += f"\n4시간·30분 독립 프랙탈 · {kst(pair['at'])} 기준 다음 1시간 · {pair['side']} (후보)\n"
     print(
         "fractal-first-1",
         kst(anchor),
