@@ -42,3 +42,25 @@ class Checks(TestCase):
 
     def test_window(self):
         self.assertEqual(checkpoints(1798461000000), [90, 690, 1530])
+
+    def test_cross_frame_blockers(self):
+        from traded_profile import CORE, blockers
+        z = dict(frames=["1h","4h"], families=["fib","volume"], state="held", model="lower_brier")
+        a = dict(levels={"resistance":z, "support":dict(z)}, frame_checks={
+            tf:dict(wave={"direction":"상승","state":"pending"}) for tf in CORE})
+        self.assertEqual(blockers(a), [])
+        a["frame_checks"]["4h"]["wave"]["direction"]="하락"
+        a["levels"]["support"]["frames"]=["1h","1h"]
+        self.assertEqual(blockers(a), ["wave_conflict","support/overlap"])
+        a["frame_checks"]["15m"]["wave"]["state"]="not_applicable"
+        self.assertIn("15m/wave",blockers(a))
+
+    def test_no_btc_signal_without_proof(self):
+        from traded_profile import enforce_btc
+        from unittest.mock import patch
+        report = dict(recommendations=["b:BTC","b:ALT"], candidates=[
+            dict(market="b:BTC",decision="PASS",blockers=[])])
+        with patch("report.render_private", return_value="hold"):
+            enforce_btc(report)
+        self.assertEqual(report["recommendations"], ["b:ALT"])
+        self.assertEqual(report["candidates"][0]["decision"], "HOLD")

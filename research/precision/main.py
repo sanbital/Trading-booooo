@@ -380,6 +380,8 @@ if __name__ == "__main__":
             except Exception as exc:
                 report["candle_route_error"] = type(exc).__name__
                 print("Candle route failed",type(exc).__name__,str(exc)[:65],flush=True)
+    from traded_profile import enforce_btc
+    enforce_btc(report)
     receipt = client.post(op="store", report=report)
     if "candle_route_error" in report:
         raise RuntimeError("BTC historical route unavailable")

@@ -103,6 +103,11 @@ def verify(route, conditional, rows):
             if tape
             else {"price": price, "state": "missing_tape"}
         )
+        out["levels"][side].update(
+            frames=selected["frames"], zone=selected["zone"],
+            families=selected["families"], model=conditional[side]["model"]["state"]
+        )
+    out["shape_rule"] = route["shape_selection"]["rule"]
     out["frame_checks"] = {}
     for tf in CORE:
         v = f[tf]
@@ -121,14 +126,43 @@ def verify(route, conditional, rows):
                     if tape
                     else {"price": x, "state": "missing_tape"}
                 )
-        out["frame_checks"][tf] = {"wave": conditional["waves"][tf], "checks": checks}
+        out["frame_checks"][tf] = {
+            "wave": conditional["waves"][tf], "checks": checks,
+            "elliott": v["elliott"]["count"],
+            "structure": [v["support"], v["resistance"]],
+            "estimated_volume": [v["val"], v["poc"], v["vah"]],
+            "fib": [v["fib_retracement"], v["fib_extension"]],
+        }
+    out["blockers"] = blockers(out)
     return clean(out)
+
+
+def blockers(audit):
+    reasons = []
+    directions = set()
+    for tf in CORE:
+        wave = audit["frame_checks"][tf]["wave"]
+        if wave["state"] != "pending":
+            reasons.append(tf + "/wave")
+        else:
+            directions.add(wave["direction"])
+    if len(directions) > 1:
+        reasons.append("wave_conflict")
+    for side in ("support", "resistance"):
+        z = audit["levels"][side]
+        if len(set(z.get("frames", []))) < 2 or len(set(z.get("families", []))) < 2:
+            reasons.append(side + "/overlap")
+        if z.get("state") not in ("held", "broken"):
+            reasons.append(side + "/tape")
+        if z.get("model") != "lower_brier":
+            reasons.append(side + "/sample")
+    return reasons
 
 
 def gate(wave, audit):
     p = wave["payload"]
     if p["state"] == "verified":
-        reasons = []
+        reasons = list(audit.get("blockers", ["missing_proof"]))
         for side, value in audit["levels"].items():
             if value["state"] not in ("held", "broken"):
                 reasons.append(side)
@@ -145,8 +179,22 @@ def render(wave, analysis):
         "### BTC · " + kst(d["at"]) + " → " + kst(d["target"]) + " KST",
         "기술 프랙탈 15분·1시간·4시간·일봉 · " + str(len(d["cases"])) + "건",
     ]
-    for side, v in analysis["levels"].items():
-        lines.append(f"{side} {v.get('price', '-')} · {v['state']}")
+    labels = {"held":"반응 확인", "broken":"돌파 또는 이탈", "missing_tape":"체결 미확인",
+              "unobserved":"미도달", "pending":"관찰 중", "traded_only":"체결만 확인",
+              "no_reaction":"반응 미확인"}
+    for tf, item in analysis["frame_checks"].items():
+        w = item["wave"]
+        if w["state"] == "pending":
+            lines.append(f"{tf} · {w['direction']} 후보 · 목표 {w['target']:,.1f} · 무효화 {w['invalid']:,.1f}")
+        else:
+            lines.append(f"{tf} · 파동 미확정")
+    for side, label in (("support","지지"), ("resistance","저항")):
+        z = analysis["levels"][side]
+        if "zone" in z:
+            lo, hi = z["zone"]
+            lines.append(f"{label} {lo:,.1f}~{hi:,.1f} · {' / '.join(z['frames'])} · {labels.get(z['state'], z['state'])}")
+        else:
+            lines.append(label + " 중첩 구간 없음")
     if d["state"] != "verified":
         return "\n".join(
             lines + ["유력 경로 미확정 · 전체 순서·가격·시간 또는 체결 반응 미검증"]
@@ -161,3 +209,22 @@ def render(wave, analysis):
             f"{kst(t)[5:]} {v:,.1f} " + " " * round(14 * (v - low) / span) + "● " + k
         )
     return "\n".join(lines + ["~~~"])
+
+
+def enforce_btc(report):
+    # The analysis gate never submits or modifies an order.
+    if ("b:BTC" not in report.get("recommendations", [])
+            or (report.get("wave_audit", {}).get("payload", {}).get("state") == "verified"
+                and report.get("fractal_first", {}).get("payload", {}).get("blockers") == []
+                and not report.get("candle_route_error"))):
+        return
+    for c in report["candidates"]:
+        if c["market"] == "b:BTC":
+            c["decision"] = "HOLD"
+            c["blockers"].append("네 시간봉 교차 검증 미통과")
+    report["recommendations"].remove("b:BTC")
+    report["summary"] = "BTC 교차 검증 보류" + (" · " + ", ".join(report["recommendations"])
+                                             if report["recommendations"] else "")
+    from report import render_private
+    extra = report.get("markdown", "").partition("### BTC · ")
+    report["markdown"] = render_private(report) + ("\n\n" + extra[1] + extra[2] if extra[1] else "")
