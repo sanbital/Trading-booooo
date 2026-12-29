@@ -213,9 +213,13 @@ def render(wave, analysis):
 
 def enforce_btc(report):
     # The analysis gate never submits or modifies an order.
+    pair = report.get("candle_route", {}).get("data", {}).get("pair", {})
+    side = pair.get("side")
+    plan = next((c.get("plan") or {} for c in report.get("candidates", []) if c["market"] == "b:BTC"), {})
     if ("b:BTC" not in report.get("recommendations", [])
             or (report.get("wave_audit", {}).get("payload", {}).get("state") == "verified"
                 and report.get("fractal_first", {}).get("payload", {}).get("blockers") == []
+                and side in ("LONG","SHORT") and plan.get("side")==side
                 and not report.get("candle_route_error"))):
         return
     for c in report["candidates"]:

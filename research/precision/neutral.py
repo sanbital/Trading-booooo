@@ -22,13 +22,16 @@ def rank(errors):
     return math.sqrt(math.fsum(errors[k] ** 2 for k in FRAMES) / len(FRAMES))
 
 
-def freeze_matches(pool, at):
+def freeze_matches(pool, at, *, scalar=False):
     day = 86400000
     batches = [[], []]
     for t, errors in pool:
         if not 2 * day <= at - t <= 720 * day or 90 * day < at - t < 92 * day:
             raise ValueError("unsafe window")
-        batches[int(t >= at - 90 * day)].append((rank(errors), t))
+        score = float(errors) if scalar else rank(errors)
+        if not 0 <= score <= 1.75:
+            raise ValueError("invalid shape")
+        batches[int(t >= at - 90 * day)].append((score, t))
     locked = []
     for batch, cap in zip(batches, (70, 30)):
         keep = []
