@@ -66,7 +66,11 @@ export async function protectEntry(c,{read,quote,request,info,dual,format}) {
   const specs=[o.stop_price,...o.targets].map((level,i)=>{
     const quantity=format(sizes[i]*step,step), price=format(level,info.price_tick);
     if(+price!==level||Math.round(+quantity/step)!==sizes[i]||!(+quantity>0&&
-       +quantity>=info.min_quantity&&+quantity<=info.max_quantity&&+quantity*level>=info.min_notional))
+       +quantity>=info.min_quantity&&+quantity<=info.max_quantity&&(
+         +quantity*level>=info.min_notional||
+         // Binance exempts reduce-only exits. Require a fully held position,
+         // rechecked before posting, and retain all quantity/price filters.
+         (i>0&&o.entry_id===null&&+quantity<o.quantity))))
       reject('PROTECTION_TICK_OR_LOT');
     return {symbol,side:o.side,positionSide:'BOTH',reduceOnly:'true',quantity,
       clientAlgoId:i?o.identifier+'-t'+i:o.identifier.replace(/^tb-manual-/,'tb-msl-'),

@@ -145,6 +145,21 @@ if (input.type==='EQUITY_LIMIT_LONG'||input.type==='VERIFY_LONG_LIMIT') {
   const [portfolio,pending]=await Promise.all([
     signedRead('p10_portfolio',{force_rest:true}),signedRead('v18_open_orders',{force_rest:true})
   ]);
+  if (input.filled_entry) {
+    const e=input.filled_entry;
+    if (!/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(e.identifier)||input.position_side!=='LONG'||
+        !(e.price>0&&e.quantity>0)||input.basis!==undefined) throw Error('INVALID_FILLED_ENTRY');
+    const result=await signedRead('get_order',{market:input.market,identifier:e.identifier});
+    const row=result.order??result;
+    const state=confirmLong(row,{...e,market:input.market});
+    if(state.verified_status!=='FILLED'||Number(row.executed_volume)!==e.quantity||
+       !(Number(row.raw?.avgPrice)>0&&Number(row.raw.avgPrice)<=e.price))
+      throw Error('ENTRY_NOT_FULLY_FILLED');
+    input.basis=Number(row.raw.avgPrice);
+    input.quantity=e.quantity;
+    input.entry_id=null;
+    delete input.filled_entry;
+  }
   const bound=exposure(input,portfolio,pending);
   await submit({...input,...bound});
 } else if (input.type === 'VERIFY_PROTECTED_SET') {

@@ -53,3 +53,14 @@ test('exchange uncertainty never cancels the stop or retries a target',async()=>
   await assert.rejects(f.run);assert.equal(f.calls.length,2);
   assert.equal(f.pending.algos[0].orderType,'STOP_MARKET');
 });
+test('small reduce-only targets require a held position and exact exposure',async()=>{
+  for(const held of [0,101]){
+    const f=fixture(true,held);
+    f.api.info.min_notional=5000;
+    if(!held){await assert.rejects(f.run);assert.equal(f.calls.length,0);continue;}
+    await f.run();
+    assert.equal(f.calls.length,4);
+    assert.ok(f.calls.every(a=>a.reduceOnly==='true'));
+    assert.equal(f.calls.slice(1).reduce((s,a)=>s+Number(a.quantity),0),101);
+  }
+});
