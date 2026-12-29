@@ -1,0 +1,38 @@
+{
+  "rule": "empirical-fractal-1",
+  "mode": "shadow_only",
+  "bands": {
+    "B": 80,
+    "C": 70,
+    "D": 60
+  },
+  "markets": [
+    "b:BTC",
+    "b:ETH",
+    "b:SOL"
+  ],
+  "weights": {
+    "fractal": 40,
+    "elliott": 5,
+    "fib": 5,
+    "structure": 40,
+    "flow": 5,
+    "trend": 5
+  },
+  "scale": {
+    "fractal": 0.2809771996705807,
+    "elliott": 0.6,
+    "fib": 1.0,
+    "structure": 0.5,
+    "flow": 0.4,
+    "trend": 0.5333333333333333
+  },
+  "cutoff": 66.6272,
+  "grid": 8856,
+  "train_start": 1735466400000,
+  "holdout_start": 1782986400000,
+  "end_exclusive": 1798538400000,
+  "manual_only": true,
+  "live_threshold": null,
+  "old_cutoff": 60.33333
+}
