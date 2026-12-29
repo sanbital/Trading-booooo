@@ -1,3 +1,4 @@
+import {sizeLong,confirmLong} from './manual-equity-limit.mjs';
 import { exposure } from '../gateway/manual-protection.mjs';
 import { validateSet, preflight, verifySet } from './manual-protected-set.mjs';
 import { assertCancel } from '../gateway/manual-order-cancel.mjs';
@@ -112,7 +113,21 @@ if (!response.ok || data.ok !== true) {
 }
 
 const input = JSON.parse(orderInput);
-if (input.type === 'PROTECT_ENTRY') {
+if (input.type==='EQUITY_LIMIT_LONG'||input.type==='VERIFY_LONG_LIMIT') {
+  if(exchange!=='binance_futures'||!/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(input.identifier)||
+     !/^[A-Z0-9]{1,24}USDT$/.test(input.market)) throw Error('MANUAL_LONG_INVALID');
+  const {market,identifier}=input;
+  let expected=input;
+  if(input.type==='EQUITY_LIMIT_LONG'){
+    const [portfolio,pending,info]=await Promise.all([
+      signedRead('p10_portfolio',{force_rest:true}), signedRead('v18_open_orders',{force_rest:true}),
+      signedRead('symbol_info',{market})]);
+    expected=sizeLong(input,exchange,Number(process.env.LEVERAGE),portfolio,pending,info);
+    await submit(expected);
+  }
+  const result=await signedRead('get_order',{market,identifier});
+  console.log(JSON.stringify(confirmLong(result.order??result,expected)));
+} else if (input.type === 'PROTECT_ENTRY') {
   if (exchange!=='binance_futures'||process.env.LEVERAGE) throw Error('PROTECTION_VENUE');
   const [portfolio,pending]=await Promise.all([
     signedRead('p10_portfolio',{force_rest:true}),signedRead('v18_open_orders',{force_rest:true})
