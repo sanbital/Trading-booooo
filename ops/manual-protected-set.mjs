@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { assertManualOrder } from '../gateway/manual-order-authority.mjs';
-import { boundPair, matchesSingleEntry } from '../gateway/manual-order-budget.mjs';
+import { boundMarket, boundPair, matchesSingleEntry } from '../gateway/manual-order-budget.mjs';
 import { verifyManualStop, manualStop } from '../gateway/manual-order-entry.mjs';
 
 export function validateSet(input, exchange, leverage) {
@@ -8,16 +8,17 @@ export function validateSet(input, exchange, leverage) {
   const base = {exchange, manual_order:true, action:'create_order'};
   const command = {...base, order:entry, leverage};
   assertManualOrder(command);
+  const marketEntry=boundMarket(command);
   const pair=boundPair(command);
-  if ((!pair && !matchesSingleEntry(command)) || !Array.isArray(targets) || targets.length !== (pair?2:3))
+  if ((!pair && !marketEntry && !matchesSingleEntry(command)) || !Array.isArray(targets) || targets.length !== (pair?2:3))
     throw Error('MANUAL_SET_NOT_AUTHORIZED');
   const ids = new Set();
   let remaining = entry.quantity;
-  let above = entry.price;
+  let above = marketEntry ? 47700.1 : entry.price;
   for (const t of targets) {
     assertManualOrder({...base, order:t});
     if (t.entry_identifier !== entry.identifier || t.market !== entry.market ||
-        t.type !== 'TAKE_PROFIT' || ids.has(t.identifier) || (!pair && !Number.isInteger(t.quantity)) ||
+        t.type !== 'TAKE_PROFIT' || ids.has(t.identifier) || (!pair && !marketEntry && !Number.isInteger(t.quantity)) ||
         !(t.price < above)) throw Error('MANUAL_SET_INVALID_TARGET');
     ids.add(t.identifier);
     remaining -= t.quantity;
@@ -25,6 +26,11 @@ export function validateSet(input, exchange, leverage) {
   }
   if (Math.abs(remaining)>1e-12) throw Error('MANUAL_SET_INVALID_SIZE');
   const split = targets.map(t=>[t.identifier,t.quantity,t.price]);
+  if (marketEntry) {
+    if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
+        '365e3a5d63bb0b5f628ea6ec03fd6ca053d925878a4af5c7644f52775b4c7c6e') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
+    return;
+  }
   if (pair) {
     if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
         '826f2a00754857775de7f240a458672b1f61af385d50050517815ef0fa85dc95') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
@@ -36,10 +42,11 @@ export function validateSet(input, exchange, leverage) {
 
 export async function preflight({entry:e,targets}, leverage, read) {
   const market = e.market;
-  const pair=targets.length===2;
+  const marketEntry=e.type==='MARKET';
+  const pair=targets.length===2 || marketEntry;
   if(pair) validateSet({entry:e,targets},'binance_futures',leverage);
   const [risk, info, book] = await Promise.all([
-    read('precision_risk', {symbol:market.slice(0,-4), entry:e.price, stop:e.stop_price,
+    read('precision_risk', {symbol:market.slice(0,-4), entry:marketEntry ? 48700 : e.price, stop:e.stop_price,
       side:'SHORT', targets:targets.map(t=>t.price),
       ...(pair?{manual_lots:targets.map(t=>t.quantity)}:{})}),
     read('symbol_info',{market}), read('quote',{market})
@@ -58,7 +65,7 @@ export async function preflight({entry:e,targets}, leverage, read) {
   } else if (!risk.duplicate_check || !risk.account_permissions || !risk.exit_support ||
       !risk.liquidation_buffer || !p?.feasible || p.margin_mode !== 'cross' ||
       p.leverage !== leverage) throw Error('MANUAL_SET_ACCOUNT');
-  if (!(book.best_bid > targets[0].price && book.best_ask < e.price && book.best_bid <= book.best_ask))
+  if (!(book.best_bid > targets[0].price && (marketEntry ? book.best_ask <= 48700 : book.best_ask < e.price) && book.best_bid <= book.best_ask))
     throw Error('MANUAL_SET_PRICE_MOVED');
   if (info.quantity_step !== (pair ? .001 : 1) || e.quantity > info.market_max_quantity ||
       !info.raw.orderTypes.includes('TAKE_PROFIT') || targets.some(t=>
@@ -83,7 +90,8 @@ export async function verifySet({entry:e,targets}, read) {
   console.log(JSON.stringify({entryState:row.raw_status,filled:row.executed_volume>0,
     nativeStopPresent:!!sl, takeProfits:hits}));
   if (!pending.complete || row.client_order_id!==e.identifier || row.market!==e.market ||
-      row.side!=='SELL' || +row.raw?.price!==e.price || +row.requested_volume!==e.quantity ||
+      row.side!=='SELL' || (e.type==='MARKET' ? (row.raw?.type!=='MARKET' || row.raw_status!=='FILLED' ||
+       +row.executed_volume!==e.quantity || !(+row.raw.avgPrice>0)) : +row.raw?.price!==e.price) || +row.requested_volume!==e.quantity ||
       !['NEW','PARTIALLY_FILLED','FILLED'].includes(row.raw_status)) throw Error('MANUAL_ENTRY_REVIEW');
   verifyManualStop(sl,stop);
   if (!hits.every(Boolean)) throw Error('MANUAL_TARGET_REVIEW');

@@ -1,6 +1,7 @@
 import { validateProtection } from './manual-protection.mjs';
 import { checkReplacement } from './manual-order-replace.mjs';
 import { assertProfitIntent } from './manual-order-profit.mjs';
+import { boundMarket } from './manual-order-budget.mjs';
 import crypto from 'node:crypto';
 
 const keys = new Set(['exchange', 'action', 'manual_order', 'engine_version', 'order', 'leverage']);
@@ -29,6 +30,7 @@ export function assertManualOrder(command) {
   if (!symbol.test(order.market) || !/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(order.identifier) ||
     !['BUY', 'SELL'].includes(order.side) || !finitePositive(order.quantity) ||
     !['LIMIT', 'LIMIT_MAKER', 'MARKET'].includes(order.type)) refuse('MANUAL_ORDER_VALUE_INVALID');
+  if (boundMarket(command)) return true;
   if ('stop_price' in order && (!futures || order.position_effect !== 'OPEN' ||
     order.position_side !== 'SHORT' || order.type !== 'LIMIT_MAKER' ||
     !finitePositive(order.stop_price) || order.stop_price <= order.price ||

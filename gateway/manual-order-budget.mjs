@@ -8,6 +8,18 @@ export const MANUAL_MARGIN_FRACTION = 0.40;
 // client identifier is also the permanent primary key of manual_order_dispatches.
 // The command carries no configurable cap or override flag.
 // Single-use dispatch ledger key is part of the commitment. No client override flag.
+export function boundMarket(c) {
+  const o = c?.order;
+  if (!o || c.manual_order !== true || c.action !== 'create_order' ||
+      Date.now() >= Date.parse('2026-12-30T08:10:00Z') ||
+      'price' in o || 'time_in_force' in o) return false;
+  // One exact ID, also enforced by the persistent manual_order_claim ledger.
+  const terms = [c.exchange,c.leverage,o.market,o.identifier,o.side,o.position_side,
+    o.position_effect,o.type,o.quantity,o.stop_price];
+  return createHash('sha256').update(JSON.stringify(terms)).digest('hex') ===
+    'e49b944e078de85e52db8da5dede5408c07e4a58a49d7acde45600c15f45d771';
+}
+
 export function boundPair(c) {
   if(!c?.order || c.manual_order!==true || c.action!=='create_order' ||
      Date.now()>=Date.parse('2026-12-29T16:35:00Z')) return false;
@@ -88,6 +100,13 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
     return true;
   }
 
+  if (boundMarket(command)) {
+    const required = order.quantity * 48700 * (1 / command.leverage + 0.0006);
+    if (portfolio.positions_complete !== true || portfolio.positions.length || pendingRows.length ||
+        portfolio.available_quote < required || portfolio.total_equity_quote < required)
+      refuse('MANUAL_MARKET_ACCOUNT_CHANGED');
+    return true;
+  }
   const newMargin = Number(order.quantity) * Number(order.price) /
     (futures ? Number(command.leverage) : 1);
   if (!positive(newMargin)) refuse('MANUAL_MARGIN_UNVERIFIED');
