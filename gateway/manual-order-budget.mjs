@@ -101,7 +101,7 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   }
 
   if (boundMarket(command)) {
-    const required = order.quantity * 48700 * (1 / command.leverage + 0.0006);
+    const required = order.quantity * 48670 * (1 / command.leverage + 0.0006);
     if (portfolio.positions_complete !== true || portfolio.positions.length || pendingRows.length ||
         portfolio.available_quote < required || portfolio.total_equity_quote < required)
       refuse('MANUAL_MARKET_ACCOUNT_CHANGED');

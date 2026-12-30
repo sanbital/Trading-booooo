@@ -1488,7 +1488,7 @@ function conformFuturesOrder(
   } else if (intent.effect === "OPEN") {
     if (manualContext?.order !== payload || !boundMarket(manualContext))
       throw new Error("Binance futures market orders are restricted to position closes");
-    enforceBuyCaps("binance_futures", quantity * 48700);
+    enforceBuyCaps("binance_futures", quantity * 48670);
   }
   return {
     order,
@@ -1714,7 +1714,7 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
   if (boundMarket(manual)) {
     const [fees, book] = await Promise.all([binanceFuturesFees(info.symbol),quote('binance_futures',info.symbol)]);
     if (dual || !Number.isFinite(fees.taker_pct) || fees.taker_pct < 0 || fees.taker_pct > .06 ||
-        !(book.best_bid > 47700 && book.best_ask <= 48700 && book.best_ask >= book.best_bid))
+        !(book.best_bid > 47700 && book.best_ask <= 48670 && book.best_ask >= book.best_bid))
       throw Error('MANUAL_MARKET_BOOK_OR_FEE');
   }
   if (boundPair(manual) || boundMarket(manual)) {
