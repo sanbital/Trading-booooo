@@ -46,7 +46,7 @@ export async function preflight({entry:e,targets}, leverage, read) {
   const pair=targets.length===2 || marketEntry;
   if(pair) validateSet({entry:e,targets},'binance_futures',leverage);
   const [risk, info, book] = await Promise.all([
-    read('precision_risk', {symbol:market.slice(0,-4), entry:marketEntry ? 48700 : e.price, stop:e.stop_price,
+    read('precision_risk', {symbol:market.slice(0,-4), entry:marketEntry ? 48670 : e.price, stop:e.stop_price,
       side:'SHORT', targets:targets.map(t=>t.price),
       ...(pair?{manual_lots:targets.map(t=>t.quantity)}:{})}),
     read('symbol_info',{market}), read('quote',{market})
@@ -65,7 +65,7 @@ export async function preflight({entry:e,targets}, leverage, read) {
   } else if (!risk.duplicate_check || !risk.account_permissions || !risk.exit_support ||
       !risk.liquidation_buffer || !p?.feasible || p.margin_mode !== 'cross' ||
       p.leverage !== leverage) throw Error('MANUAL_SET_ACCOUNT');
-  if (!(book.best_bid > targets[0].price && (marketEntry ? book.best_ask <= 48700 : book.best_ask < e.price) && book.best_bid <= book.best_ask))
+  if (!(book.best_bid > targets[0].price && (marketEntry ? book.best_ask <= 48670 : book.best_ask < e.price) && book.best_bid <= book.best_ask))
     throw Error('MANUAL_SET_PRICE_MOVED');
   if (info.quantity_step !== (pair ? .001 : 1) || e.quantity > info.market_max_quantity ||
       !info.raw.orderTypes.includes('TAKE_PROFIT') || targets.some(t=>
