@@ -10,8 +10,8 @@ export function validateScenario({ exchange, symbol, entry, stop, side, targets,
     && ['SHORT','LONG'].includes(side) && (exchange!=='upbit'||side==='LONG')
     && Array.isArray(targets) && targets.every(positive)
     && (manual_lots===undefined?targets.length===3:
-       exchange==='binance_futures' && side==='SHORT' && targets.length===2 &&
-       Array.isArray(manual_lots) && manual_lots.length===2 &&
+       exchange==='binance_futures' && side==='SHORT' && [2,3].includes(targets.length) &&
+       Array.isArray(manual_lots) && manual_lots.length===targets.length &&
        manual_lots.every(x=>Number.isFinite(x)&&x>0)));
   const sign=side==='LONG'?1:-1;
   requireData(sign*(entry-stop)>0 && targets.every((t,i)=>sign*(t-(i?targets[i-1]:entry))>0));
@@ -32,7 +32,7 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
   const leverage=Number(pos?.leverage);
   requireData(Number.isInteger(leverage)&&leverage>0 && typeof pos.isolated==='boolean');
   const sizes=input.manual_lots;
-  const quantity=sizes?sizes[0]+sizes[1]:Math.floor((0.4*equity*leverage/input.entry)/info.quantity_step)*info.quantity_step;
+  const quantity=sizes?sizes.reduce((sum,q)=>sum+q,0):Math.floor((0.4*equity*leverage/input.entry)/info.quantity_step)*info.quantity_step;
   const exposure=quantity*input.entry;
   const loss=quantity*Math.abs(input.entry-input.stop);
   const bracket=brackets.find(r=>r.symbol===symbol)?.brackets?.find(
@@ -54,7 +54,7 @@ export function futuresScenario(input, account, pending, info, brackets, dual, m
       return Math.abs(size/info.quantity_step-Math.round(size/info.quantity_step))<1e-7 && size>=info.min_quantity && size*t>=info.min_notional;
     });
   // Post-only entry fee reserve. Retain full round-trip stress for liquidation.
-  const fundingNeeded=exposure/leverage+exposure*(sizes ? .0003 : .002);
+  const fundingNeeded=exposure/leverage+exposure*(sizes ? (sizes.length===3 ? .0006 : .0003) : .002);
   const unique=rows.every(p=>+p.positionAmt===0)
     && ![...pending.orders,...pending.algos].some(r=>r.symbol===symbol);
   const types=info.raw.orderTypes;

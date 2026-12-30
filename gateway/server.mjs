@@ -8,7 +8,7 @@ import { prepareManualEntry } from './manual-order-entry.mjs';
 import { createInFlightRead } from "./venue-read-flight.mjs";
 import { createSurgeOrderAuthority, createSurgeRpc, isSurgeOrder, SURGE_STRATEGY } from "./surge-order-authority.mjs";
 import { assertManualOrder, assertManualSignature, isManualOrder } from "./manual-order-authority.mjs";
-import { boundPair, allocationFloor, assertManualSymbolBudget, MANUAL_MARGIN_FRACTION, matchesSingleEntry } from "./manual-order-budget.mjs";
+import { boundMarket, boundPair, allocationFloor, assertManualSymbolBudget, MANUAL_MARGIN_FRACTION, matchesSingleEntry } from "./manual-order-budget.mjs";
 import {createVenueReadCache} from './venue-read-cache.mjs';
 import {startAccountStream,conservativeStreamAccount} from './futures-account-stream.mjs';
 import {startExecutionStreams} from './futures-market-stream.mjs';
@@ -1428,6 +1428,7 @@ function conformFuturesOrder(
   dualPositionSide,
   leverage = DEFAULT_FUTURES_LEVERAGE,
   minEntryMarginUsdt = FUTURES_MIN_ENTRY_MARGIN_USDT,
+  manualContext = null,
 ) {
   const side = String(payload.side || "").toUpperCase();
   const type = String(payload.type || payload.ord_type || "").toUpperCase();
@@ -1485,7 +1486,9 @@ function conformFuturesOrder(
       ? "GTX"
       : String(payload.time_in_force || payload.timeInForce || "IOC").toUpperCase();
   } else if (intent.effect === "OPEN") {
-    throw new Error("Binance futures market orders are restricted to position closes");
+    if (manualContext?.order !== payload || !boundMarket(manualContext))
+      throw new Error("Binance futures market orders are restricted to position closes");
+    enforceBuyCaps("binance_futures", quantity * 48700);
   }
   return {
     order,
@@ -1704,10 +1707,17 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
     dual,
     openingLeverage ?? DEFAULT_FUTURES_LEVERAGE,
     scoped ? 0 : (allocationFloor(manual, manualPortfolio, info) ?? FUTURES_MIN_ENTRY_MARGIN_USDT),
+    manual,
   );
   // Leverage is a property of the symbol, not of the order, so it must be in place before
   // the position exists. Only an opening order needs it; a reduce-only exit inherits it.
-  if (boundPair(manual)) {
+  if (boundMarket(manual)) {
+    const [fees, book] = await Promise.all([binanceFuturesFees(info.symbol),quote('binance_futures',info.symbol)]);
+    if (dual || !Number.isFinite(fees.taker_pct) || fees.taker_pct < 0 || fees.taker_pct > .06 ||
+        !(book.best_bid > 47700 && book.best_ask <= 48700 && book.best_ask >= book.best_bid))
+      throw Error('MANUAL_MARKET_BOOK_OR_FEE');
+  }
+  if (boundPair(manual) || boundMarket(manual)) {
     const fees=await binanceFuturesFees(info.symbol);
     const config=(await futuresRequest('GET','/fapi/v1/symbolConfig',{symbol:info.symbol})).data;
     const setting=config.find(row=>row.symbol===info.symbol);
@@ -1728,7 +1738,7 @@ async function binanceFuturesCreateOrder(payload, waitForFinalMs = 2500, leverag
   const surgeEntry = scoped && conformed.intent.effect === "OPEN";
   if (surgeEntry) await surgeFuturesEntryObservation(info.symbol);
   if (manual && (Number(conformed.order.quantity) !== payload.quantity ||
-    Number(conformed.order.price) !== payload.price ||
+    (!boundMarket(manual) && Number(conformed.order.price) !== payload.price) ||
     (payload.stop_price != null && floorStep(payload.stop_price, info.price_tick) !== payload.stop_price))) {
     throw Object.assign(Error('MANUAL_TICK_OR_LOT_MISMATCH'), { status: 400 });
   }
