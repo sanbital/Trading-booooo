@@ -11,13 +11,13 @@ export const MANUAL_MARGIN_FRACTION = 0.40;
 export function boundMarket(c) {
   const o = c?.order;
   if (!o || c.manual_order !== true || c.action !== 'create_order' ||
-      Date.now() >= Date.parse('2026-12-30T08:10:00Z') ||
+      Date.now() >= Date.parse('2026-12-31T15:24:00Z') ||
       'price' in o || 'time_in_force' in o) return false;
   // One exact ID, also enforced by the persistent manual_order_claim ledger.
   const terms = [c.exchange,c.leverage,o.market,o.identifier,o.side,o.position_side,
     o.position_effect,o.type,o.quantity,o.stop_price];
   return createHash('sha256').update(JSON.stringify(terms)).digest('hex') ===
-    'e49b944e078de85e52db8da5dede5408c07e4a58a49d7acde45600c15f45d771';
+    '70e2086f7a23a77def7e5b308ecf4b71549a54b5950f74f0a5fc71c56a2fda8c';
 }
 
 export function boundPair(c) {
@@ -101,9 +101,12 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   }
 
   if (boundMarket(command)) {
-    const required = order.quantity * 48670 * (1 / command.leverage + 0.0006);
+    const required = order.quantity * 50900 * (1 / command.leverage + 0.0006);
     if (portfolio.positions_complete !== true || portfolio.positions.length || pendingRows.length ||
-        portfolio.available_quote < required || portfolio.total_equity_quote < required)
+        !positive(portfolio.available_quote) ||
+        portfolio.available_quote < required || portfolio.total_equity_quote < required ||
+        Math.min(portfolio.available_quote,portfolio.total_equity_quote) >=
+          (order.quantity + 0.001) * 50550 * (1 / command.leverage + 0.0006))
       refuse('MANUAL_MARKET_ACCOUNT_CHANGED');
     return true;
   }
