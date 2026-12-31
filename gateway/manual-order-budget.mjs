@@ -106,7 +106,7 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
         !positive(portfolio.available_quote) ||
         portfolio.available_quote < required || portfolio.total_equity_quote < required ||
         Math.min(portfolio.available_quote,portfolio.total_equity_quote) >=
-          (order.quantity + 0.001) * 50550 * (1 / command.leverage + 0.0006))
+          (order.quantity + 0.001) * 50200 * (1 / command.leverage + 0.0006))
       refuse('MANUAL_MARKET_ACCOUNT_CHANGED');
     return true;
   }

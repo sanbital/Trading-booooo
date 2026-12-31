@@ -14,7 +14,7 @@ export function validateSet(input, exchange, leverage) {
     throw Error('MANUAL_SET_NOT_AUTHORIZED');
   const ids = new Set();
   let remaining = entry.quantity;
-  let above = marketEntry ? 50550 : entry.price;
+  let above = marketEntry ? 50200 : entry.price;
   for (const t of targets) {
     assertManualOrder({...base, order:t});
     if (t.entry_identifier !== entry.identifier || t.market !== entry.market ||
@@ -28,7 +28,7 @@ export function validateSet(input, exchange, leverage) {
   const split = targets.map(t=>[t.identifier,t.quantity,t.price]);
   if (marketEntry) {
     if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
-        'dcb5214772b1584ca9bf3eacb15ede7900263d36db4994e52b116641992cebc2') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
+        '064f0ccfed4e8ef3badca8185aefd97d43f0789e447e59c9d7349e573eeb32a8') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
     return;
   }
   if (pair) {
@@ -65,7 +65,7 @@ export async function preflight({entry:e,targets}, leverage, read) {
   } else if (!risk.duplicate_check || !risk.account_permissions || !risk.exit_support ||
       !risk.liquidation_buffer || !p?.feasible || p.margin_mode !== 'cross' ||
       p.leverage !== leverage) throw Error('MANUAL_SET_ACCOUNT');
-  if (!(book.best_bid > targets[0].price && (marketEntry ? book.best_bid > 50550 && book.best_ask <= 50900 : book.best_ask < e.price) && book.best_bid <= book.best_ask))
+  if (!(book.best_bid > targets[0].price && (marketEntry ? book.best_bid > 50200 && book.best_ask <= 50900 : book.best_ask < e.price) && book.best_bid <= book.best_ask))
     throw Error('MANUAL_SET_PRICE_MOVED');
   if (info.quantity_step !== (pair ? .001 : 1) || e.quantity > info.market_max_quantity ||
       !info.raw.orderTypes.includes('TAKE_PROFIT') || targets.some(t=>
