@@ -83,3 +83,26 @@ class TestComparison(unittest.TestCase):
         self.assertIn("전체 경로 변경", render(report))
         self.assertIn("+100.00%p", render(report))
         self.assertIn(current["reason"], render(report))
+
+    def test_candle_reuse_is_analysis_only(self):
+        from unittest.mock import Mock
+        from candle_route import archive
+
+        client = Mock()
+        client.post.return_value = dict(
+            candle_route={"data": {"at": HOUR}},
+            wave_audit={},
+            conditional={},
+            fractal_first={},
+            wave_actuals=[],
+            weighted={},
+            candle_baseline_run="first",
+            recommendations=["unsafe"],
+        )
+        report = {"recommendations": []}
+        archive(report, client, HOUR + 1)
+        client.post.assert_called_once_with(op="candle_baseline", at=HOUR)
+        self.assertEqual(report["candle_baseline_run"], "first")
+        self.assertEqual(report["recommendations"], [])
+        with self.assertRaises(ValueError):
+            archive(report, client, 2 * HOUR)
