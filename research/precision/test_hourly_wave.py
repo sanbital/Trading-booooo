@@ -51,8 +51,9 @@ class HourlyWave(unittest.TestCase):
         self.assertEqual(sum(a["trend"]["24"]["total"]), a["n"])
 
     @patch("hourly_wave.render", return_value="report")
+    @patch("hourly_wave.compare", return_value={})
     @patch("hourly_wave.build", return_value={"manual_only": True})
-    def test_no_score_gate(self, compute, render):
+    def test_no_score_gate(self, compute, compare, render):
         from unittest.mock import Mock
 
         r = {
@@ -63,6 +64,7 @@ class HourlyWave(unittest.TestCase):
         client.post.return_value = []
         attach(r, client, 500 * HOUR)
         self.assertTrue(compute.called)
+        compare.assert_called_once()
         self.assertEqual(r["recommendations"], [])
         self.assertEqual(r["candidates"][0]["decision"], "HOLD")
 
