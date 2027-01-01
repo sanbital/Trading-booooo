@@ -293,6 +293,14 @@ def archive(report, client, at):
     from wave_audit import build, trailing, get_paths
     from conditional import validate
     from traded_profile import verify, read_tape, gate, render
+    original = client.post(op="candle_baseline", at=anchor)
+    if original is not None:
+        if original["candle_route"]["data"]["at"] != anchor:
+            raise ValueError("wrong 15m baseline")
+        for key in ("candle_route", "wave_audit", "conditional", "fractal_first",
+                    "wave_actuals", "weighted", "candle_baseline_run"):
+            report[key] = original[key]
+        return
     data=load(anchor,client)
     from pair import evaluate
     pair = evaluate(data,anchor)

@@ -103,6 +103,17 @@ Deno.serve(async req=>{
    }
    return out(await db('precision_hourly_baseline?select=market,run_id,analysis&anchor_ms=eq.'+at))
   }
+  if(body.op==='candle_baseline'){
+   const at=body.at
+   if(!Number.isSafeInteger(at)||at%900000!==0||at>Date.now()||at<Date.now()-7200000)return out({},400)
+   const [lock]=await db('precision_candle_routes?select=run_id&anchor_ms=eq.'+at)
+   if(!lock)return out(null)
+   const [row]=await db('precision_runs?select=run_id,report&run_id=eq.'+encodeURIComponent(lock.run_id))
+   if(row?.report?.candle_route?.data?.at!==at)return out({},409)
+   const {candle_route,wave_audit,conditional,fractal_first,wave_actuals,weighted}=row.report
+   return out({candle_route,wave_audit,conditional,fractal_first,wave_actuals,
+    weighted:{'b:BTC':weighted['b:BTC']},candle_baseline_run:lock.run_id})
+  }
   if(body.op==='snapshot'){
    if(!/^[0-9]+-[0-9]+$/.test(body.source)||!/^[A-Z0-9]{1,20}$/.test(body.symbol)||body.symbol==='BTC')
     return out({error:'invalid source'},400)
