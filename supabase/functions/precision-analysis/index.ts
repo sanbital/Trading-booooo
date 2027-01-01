@@ -94,9 +94,13 @@ Deno.serve(async req=>{
      '&market=eq.'+encodeURIComponent(market)+'&id=gt.'+cursor+'&saved_ms=gte.'+(until-9000*hour)+
      '&saved_ms=lte.'+(until-120*hour)+'&order=id.asc&limit=100'))
   }
-  if(body.op==='hourly_baseline'||body.op==='route_previous'){
+  if(['hourly_baseline','route_previous','fractal100'].includes(body.op)){
    const at=body.at
    if(!Number.isSafeInteger(at)||at%3600000!==0||at>Date.now()||at<Date.now()-7200000)return out({},400)
+   if(body.op==='fractal100'){
+    return out(await db('precision_fractal100?select=anchor_ms,run_id,analysis&anchor_ms=lte.'+at+
+     '&order=anchor_ms.desc&limit=1'))
+   }
    if(body.op==='route_previous'){
     return out(await db('precision_route_history?select=market,anchor_ms,run_id,comparison&anchor_ms=lt.'+at+
      '&anchor_ms=gte.'+(at-24*3600000)+'&order=anchor_ms.desc,market.asc&limit=1000'))
