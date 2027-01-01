@@ -492,4 +492,11 @@ def attach(report, client, now):
         rows[m] = r
         sections.append(section)
     report["hourly_wave"] = rows
+    # The database deliberately replaces recommendation markdown on HOLD.
+    # Preserve a separate research-only report, including cached anchors.
+    report["route_report"] = "\n\n".join(
+        f"### {market} · {kst(at)} KST · 경로 검증\n"
+        + (describe(row.get("comparison")) if "error" not in row else "분석 오류 · 변경 불가")
+        for market, row in rows.items()
+    ) or "분석 대상 없음 · 변경 불가"
     report["markdown"] = "\n\n".join(sections + [report.get("markdown", "")])

@@ -68,3 +68,18 @@ class TestComparison(unittest.TestCase):
         c = run([down] * 40, prev, quiet * 22)
         self.assertEqual(c["rows"][0]["hits"], 0)
         self.assertEqual(run([down[1:]] * 40, prev, down[:1])["rows"][0]["hits"], 40)
+
+    def test_research_summary_is_independent_of_recommendations(self):
+        from main import render
+
+        current = run([up] * 40, run([down] * 40), quiet)
+        report = dict(
+            summary="관망",
+            kst="09:00",
+            candidates=[],
+            markdown="관망",
+            route_report=describe(current),
+        )
+        self.assertIn("전체 경로 변경", render(report))
+        self.assertIn("+100.00%p", render(report))
+        self.assertIn(current["reason"], render(report))
