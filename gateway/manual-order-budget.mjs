@@ -22,12 +22,12 @@ export function boundMarket(c) {
 
 export function boundPair(c) {
   if(!c?.order || c.manual_order!==true || c.action!=='create_order' ||
-     Date.now()>=Date.parse('2026-12-29T16:35:00Z')) return false;
+     Date.now()>=Date.parse('2027-01-01T02:25:00Z')) return false;
   const o=c.order;
   const terms=[c.exchange,c.leverage,o.market,o.identifier,o.quantity,o.price,o.stop_price,
     o.side,o.position_side,o.position_effect,o.type];
   return createHash('sha256').update(JSON.stringify(terms)).digest('hex')===
-    '7cded269a2efc67df08be7ee4d4103dc6c96b60ed3e9cdd2518021909a2f4b67';
+    '7141e83c41ae73cccb4ed32537bffb05b002acdb138e3d5f5442b37a07041ca1';
 }
 
 export function matchesSingleEntry(command) {
@@ -139,7 +139,8 @@ export function assertManualSymbolBudget(command, portfolio, pending) {
   const single = matchesSingleEntry(command);
   if (boundPair(command)) {
     if (!portfolio.positions_complete || portfolio.positions.length || pendingRows.length ||
-        equity<newMargin || available<newMargin+order.quantity*order.price*.0003)
+        Math.floor(Math.min(equity,available) / (order.price * .001 * (1/command.leverage + .0003))) !==
+          Math.round(order.quantity * 1000) || available<newMargin+order.quantity*order.price*.0003)
       refuse('MANUAL_PAIR_ACCOUNT_CHANGED');
     return true;
   }
