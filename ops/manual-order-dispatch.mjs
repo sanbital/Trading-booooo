@@ -115,7 +115,30 @@ if (!response.ok || data.ok !== true) {
 }
 
 const input = JSON.parse(orderInput);
-if (input.type==='EQUITY_LIMIT_LONG'||input.type==='VERIFY_LONG_LIMIT') {
+if (input.type === 'CHECK_SPLIT_ONLY') {
+  // One short-lived, read-only sizing check. No submission or account mutation.
+  if (exchange !== 'binance_futures' || process.env.LEVERAGE ||
+      Date.now() >= Date.parse('2027-01-01T02:25:00Z') ||
+      createHash('sha256').update(JSON.stringify(input)).digest('hex') !== '9a328423ff172e71185b0d38c068326018b03426c3ab66d10940909aa9595b7d')
+    throw Error('PREFLIGHT_NOT_BOUND');
+  const [pf,open,info]=await Promise.all([
+    signedRead('p10_portfolio',{force_rest:true}),signedRead('v18_open_orders',{force_rest:true}),
+    signedRead('symbol_info',{market:input.market})]);
+  if (pf.exchange !== exchange || pf.positions_complete !== true || !Array.isArray(pf.positions) ||
+      !open.complete || !Array.isArray(open.orders) || !Array.isArray(open.algos) ||
+      ![pf.available_quote,pf.total_equity_quote].every(n=>Number.isFinite(n) && n>=0) ||
+      info.symbol!==input.market || info.quantity_step!==0.001 || info.price_tick!==0.1)
+    throw Error('PREFLIGHT_INCOMPLETE');
+  const funds=Math.min(pf.available_quote,pf.total_equity_quote);
+  const lots=Math.floor(funds/(input.entry*info.quantity_step*(1/input.leverage+0.0003)));
+  const ok=lots>0 && lots%20===0 && input.targets.every((price,i)=>{
+    const size=lots*[8,7,5][i]/20*info.quantity_step;
+    return size>=info.min_quantity && size*price>=info.min_notional;
+  });
+  const flat=!pf.positions.length && !open.orders.length && !open.algos.length;
+  console.log('CHECK_ONLY',flat ? 'CLEAR' : 'CONFLICT',ok ? 'EXACT' :
+    lots===7 ? 'ROUNDING_CASE_A' : 'INEXACT');
+} else if (input.type==='EQUITY_LIMIT_LONG'||input.type==='VERIFY_LONG_LIMIT') {
   if(exchange!=='binance_futures'||!/^tb-manual-[A-Za-z0-9_-]{8,26}$/.test(input.identifier)||
      !/^[A-Z0-9]{1,24}USDT$/.test(input.market)) throw Error('MANUAL_LONG_INVALID');
   const {market,identifier}=input;
