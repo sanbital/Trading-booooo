@@ -65,6 +65,7 @@ class HourlyWave(unittest.TestCase):
         attach(r, client, 500 * HOUR)
         self.assertTrue(compute.called)
         compare.assert_called_once()
+        self.assertIn("변경 불가", r["route_report"])
         self.assertEqual(r["recommendations"], [])
         self.assertEqual(r["candidates"][0]["decision"], "HOLD")
 

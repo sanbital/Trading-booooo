@@ -335,6 +335,8 @@ def render(report):
         "",
         "¹ 24시간 명목금액 기준 모의 손익. 보류 종목은 검증 전 가설이며 주문 신호가 아닙니다.",
     ]
+    if report.get("route_report"):
+        lines.extend(["", "## 전체 경로 비교 · 분석 전용", report["route_report"]])
     return "\n".join(lines)
 
 
