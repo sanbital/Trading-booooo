@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from comparison import compare, describe
 from candle_route import DAY, cost, features, groups
 from client import HOUR, clean, kst
 from neutral import consensus, freeze_matches, frequencies
@@ -433,24 +434,7 @@ def render(market, r):
         out.append(
             f"{side} 시 첫 구간까지 {a['distance_pct']:+.2f}% · 반전 관찰 목표 {fmt(b['target'])} · 1시간 종가가 {fmt(boundary)} 바깥으로 이탈하면 해당 반전 가설 무효"
         )
-        if key in r["ordered"]:
-            o = r["ordered"][key]
-            out.extend(
-                [
-                    f"조건부 {side} 우선 · 24시간 첫 두 단계 {rate(o['two']['24'], n)} · 세 단계 {rate(o['counts']['24'], n)} · 같은 봉에서 순서 불명 시 성공으로 세지 않음",
-                    "```text",
-                    chart(
-                        [
-                            (kst(r["at"])[5:] + " 확정", r["closed"]),
-                            *zip(
-                                ["① 첫 시험", "② 반대 방향 조정", "③ 후속 진행"],
-                                o["targets"],
-                            ),
-                        ]
-                    ),
-                    "```",
-                ]
-            )
+    out.insert(1, describe(r.get("comparison"))+"\n")
     out.append("후보 구간은 분석용이다. 진입은 사용자 판단이며 주문하지 않는다.")
     return "\n".join(out)
 
@@ -459,6 +443,7 @@ def attach(report, client, now):
     at = now // HOUR * HOUR
     rows = {}
     sections = []
+    previous = None
     try:
         stored = client.post(op="hourly_baseline", at=at)
         if not isinstance(stored, list):
@@ -483,7 +468,16 @@ def attach(report, client, now):
                     raise ValueError("invalid baseline")
                 r["baseline_run_id"] = original["run_id"]
             else:
-                r = build(client.bars(v, s, "1h", 9000, now), at)
+                if previous is None:
+                    history = client.post(op="route_previous", at=at)
+                    if not isinstance(history, list) or len(history) >= 1000:
+                        raise ValueError("incomplete comparison history")
+                    previous = {}
+                    for row in history:
+                        previous.setdefault(row["market"], row)
+                bars = client.bars(v, s, "1h", 9000, now)
+                r = build(bars, at)
+                r["comparison"] = compare(bars, r, previous.get(m))
             live = c.get("metrics", {}).get("live")
             ts = report.get("hourly_ticks", {}).get(m)
             if ts and live and at <= ts < at + HOUR and abs(ts - now) < 5 * 60000:
