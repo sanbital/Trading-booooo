@@ -10,7 +10,7 @@ export function validateSet(input, exchange, leverage) {
   assertManualOrder(command);
   const marketEntry=boundMarket(command);
   const pair=boundPair(command);
-  if ((!pair && !marketEntry && !matchesSingleEntry(command)) || !Array.isArray(targets) || targets.length !== (pair?2:3))
+  if ((!pair && !marketEntry && !matchesSingleEntry(command)) || !Array.isArray(targets) || targets.length !== 3)
     throw Error('MANUAL_SET_NOT_AUTHORIZED');
   const ids = new Set();
   let remaining = entry.quantity;
@@ -33,7 +33,7 @@ export function validateSet(input, exchange, leverage) {
   }
   if (pair) {
     if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
-        '826f2a00754857775de7f240a458672b1f61af385d50050517815ef0fa85dc95') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
+        'eb03751856cab1aa54f128fd38f2a031b931de617b2750c2189444e311739f53') throw Error('MANUAL_SET_UNAPPROVED_TARGETS');
     return;
   }
   if (createHash('sha256').update(JSON.stringify(split)).digest('hex') !==
@@ -43,7 +43,8 @@ export function validateSet(input, exchange, leverage) {
 export async function preflight({entry:e,targets}, leverage, read) {
   const market = e.market;
   const marketEntry=e.type==='MARKET';
-  const pair=targets.length===2 || marketEntry;
+  const pair=marketEntry || boundPair({exchange:'binance_futures',manual_order:true,
+    action:'create_order',order:e,leverage});
   if(pair) validateSet({entry:e,targets},'binance_futures',leverage);
   const [risk, info, book] = await Promise.all([
     read('precision_risk', {symbol:market.slice(0,-4), entry:marketEntry ? 50900 : e.price, stop:e.stop_price,
