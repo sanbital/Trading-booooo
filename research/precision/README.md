@@ -194,3 +194,33 @@ order by r.created_at desc limit 1;
 ```
 
 직전 대비 변화는 동일 목표의 시점 간 변화다. 교체 판정에는 현재 표본에서 비교한 두 경로의 차이만 사용한다. Wilson 구간과 보정 p값은 표본 내 기술 통계로, 시간에 걸친 반복 검정이나 시장 국면의 의존성을 보정하지 않는다.
+
+### BTC 시나리오 후보 실험
+
+기존 BTC 100봉 보고에 별도 실험을 추가한다. 같은 1시간 확정 시각에서 각 시간봉의 최근 100개 확정봉을 비교한다. 세 시간봉의 거리 조건을 모두 충족하는 같은 과거 시점만 실험 후보로 사용한다. 720일 중 최대 70개 학습 사례로 대표 사례를 선정하고 최근 최대 30개는 중심 선정에서 제외한다. 세 시간봉의 변동성 배율은 기하평균으로 결합한다. 24시간과 48시간을 독립적으로 군집화하므로 두 경로를 이어 붙이지 않는다.
+
+TradingView 에디터즈 픽의 공개 설명에서 착안한 독자 구현이다. Pine 코드와 동일한 결과를 전제하지 않는다.
+
+| 후보 | 참고 지표와 적용 범위 |
+|---|---|
+| joint | [Market Structure Dashboard](https://kr.tradingview.com/script/vXui7vrm-Market-Structure-Dashboard-Flux-Charts/)의 다중 시간봉 비교. 같은 시점의 거리 평균 |
+| flow | [AI Predictive Flow](https://kr.tradingview.com/script/qaaxkW1P-AI-Predictive-Flow-Zeiierman/)의 모멘텀, 등락 편향, EMA 차이 |
+| swing | [Swing Top/Bottom Probability Model](https://kr.tradingview.com/script/dNWYVcAe-Swing-Top-Bottom-Probability-Model-AlgoNorth/)과 [Swing Structure Forecast](https://kr.tradingview.com/script/Ft4zyO1F-Swing-Structure-Forecast-BOSWaves/)의 극점 경과 시간과 ATR 거리 |
+| regime | [Adaptive SuperTrend](https://kr.tradingview.com/script/CLk71Qgy-Machine-Learning-Adaptive-SuperTrend-AlgoAlpha/)의 변동성 구분을 연속형 ATR 비율과 추세 효율로 평가 |
+| pressure | [Buyers & Sellers Profile](https://kr.tradingview.com/script/bEcZR3nB-Buyers-Sellers-Profile-Dynamic-S-R-Zeiierman/)에서 착안한 거래량 가중 종가 위치 및 직전 범위 이탈. 실제 주문, 청산, 미결제약정은 추정하지 않음 |
+| combined | 네 특징군 평균을 joint에 더한다. 각 특징은 학습 기간 사분위 범위로 정규화 후 [Lorentzian Classification](https://kr.tradingview.com/script/WhBzgfDu-Machine-Learning-Lorentzian-Classification/) 방식의 로그 거리 적용 |
+
+검증 재현은 BTCUSDT USDⓈ-M 1시간 연속 30,000봉 CSV(t,o,h,l,c,v), 마지막 봉 시작 Unix ms 1798804800000으로 진행했다.
+
+```sh
+python benchmark_picks.py btc.csv scores.csv picks_results.json
+```
+
+과거와 미래를 시간순으로 나누고 각 시점에서 직전 21,000봉만 제공한다. 49시간 간격 180회, 앞뒤 90회씩 평가한다. 미래 48시간은 겹치지 않지만 과거 학습 구간은 겹친다. 1시간봉 대조군 대비 두 기한과 여섯 후보의 전체 경로 McNemar 검정에 12배 보정한다. 전체 경로는 매시간 종가 오차 0.5% 이내, 종가 극점 순서 일치 및 시차 2시간 이내다. wick_full은 장중 고저가도 같은 허용치로 확인하며 동일 봉 고저는 순서 불명으로 처리한다. touch_brier는 14시간 평균 진폭을 기준으로 상단 먼저, 하단 먼저, 미도달, 동일 봉 네 결과의 확률 오차 제곱합이다. 작을수록 좋다. 종가 방향은 시작 대비 부호로 평가한다. 고저점 및 종가 오차는 절대 백분율, 진폭 오차는 시작가 대비 백분율이다.
+
+운영 중 매 분석 시각 최초 정상 예측을 고정하고, 각 만기 이후 분석 실행에서 미채점 기록을 오래된 순으로 최대 8건씩 처리한다. 동일 시각 재실행은 기존 예측을 재사용한다. 21,000봉 조회 범위 내에서만 복구 가능하다. 결과는 서비스 전용 뷰에서 중복을 제거한다. 기존 승인·계좌·주문 기능은 사용하지 않는다.
+
+```sql
+select origin, hours, scores from public.precision_scenario_scores
+order by origin desc limit 10;
+```
