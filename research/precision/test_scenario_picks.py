@@ -1,18 +1,20 @@
 import unittest
 from unittest.mock import Mock
+
 import numpy as np
 import pandas as pd
+
+from fractal100 import build
 from scenario_picks import (
     HISTORY,
     HOUR,
     attach,
     clean,
-    forecast,
     evaluate,
-    score,
     first_touch,
+    forecast,
+    score,
 )
-from fractal100 import build
 
 
 class Scenarios(unittest.TestCase):
@@ -71,7 +73,14 @@ class Scenarios(unittest.TestCase):
         self.assertFalse(score(x, y, 50000)["full"])
         with self.assertRaises(ValueError):
             evaluate(self.frozen, self.data.iloc[:-1], 48)
-        self.assertEqual(len(evaluate(self.frozen, self.data, 48)), 9)
+        scores = evaluate(self.frozen, self.data, 48)
+        self.assertIn("seasonal", scores)
+        legacy = dict(self.frozen)
+        legacy.pop("storyboard")
+        legacy["models"] = {
+            k: v for k, v in legacy["models"].items() if k != "seasonal"
+        }
+        self.assertEqual(len(evaluate(legacy, self.data, 48)), 9)
 
     def test_reuse_and_maturity(self):
         client = Mock()
@@ -91,3 +100,37 @@ class Scenarios(unittest.TestCase):
         attach(missing, client, self.at)
         self.assertNotIn("scenario_picks", missing)
         self.assertIn("scenario_error", missing)
+
+    def test_ordered_story(self):
+        from storyboard import events, plan
+
+        c = np.array([99.0, 98.0, 99.0, 100.0, 101.0, 104.0])
+        paths = np.tile(np.column_stack([c + 0.1, c - 0.1, c]), (10, 1, 1))
+        ctx = dict(legs=[(4, 6)], levels={"fib": [98.0]})
+        for sign in (1, -1):
+            x = paths if sign == 1 else 200 - paths[:, :, [1, 0, 2]]
+            p = plan(x, list(range(10)), 100.0, 1.0, ctx)
+            self.assertEqual(p["side"], sign)
+            self.assertEqual(p["status"], "issued")
+            self.assertEqual(events(x[0], p), "hit")
+            self.assertEqual(events([[110, 90, 100]], p), "unordered")
+            self.assertEqual(events([[110, 90, 100 - sign * 5]], p), "invalid")
+            self.assertEqual(events(x[0, :3], p), "expired")
+            self.assertEqual(
+                events(np.vstack([np.full((3, 3), 100), x[0]]), p), "untimed"
+            )
+        paths[:5] = 200 - paths[:5, :, [1, 0, 2]]
+        self.assertEqual(
+            plan(paths, list(range(10)), 100.0, 1.0, ctx)["status"], "weak"
+        )
+
+    def test_week_profile(self):
+        from storyboard import seasonal_paths
+
+        data = np.tile([101, 99, 100], (HISTORY, 1)).astype(float)
+        x = np.tile([101, 99, 100], (2, 48, 1)).astype(float)
+        np.testing.assert_allclose(seasonal_paths(data, [7, 8], x), x)
+        data[np.arange(HISTORY) % 168 == HISTORY % 168, 0] = 104
+        z = seasonal_paths(data, [7, 8], x)
+        np.testing.assert_allclose(z[0], x[0])
+        self.assertGreater(z[1, 0, 0], 101)

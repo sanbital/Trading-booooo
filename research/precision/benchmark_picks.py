@@ -1,12 +1,15 @@
 """Offline walk-forward audit. Input CSV columns: t,o,h,l,c,v (UTC ms)."""
 
-import sys
-import json
 import hashlib
-import pandas as pd
+import json
+import sys
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
+
 from comparison import paired
-from scenario_picks import forecast, evaluate, HOUR, HISTORY, HORIZONS, RULE, clean
+from scenario_picks import HISTORY, HORIZONS, HOUR, RULE, clean, evaluate, forecast
 
 
 def benchmark(d):
@@ -42,14 +45,27 @@ def summary(scores):
         )
         target = rows.pivot(index="at", columns="model", values="full")
         for name, entry in stats.items():
-            flags = target[name].tolist()
-            test = paired(target["1h"].tolist(), flags, 90)
+            valid = target[name].dropna()
+            flags = valid.tolist()
+            cut = int((valid.index < target.index[90]).sum())
+            test = paired(target.loc[valid.index, "1h"].tolist(), flags, cut)
             entry.update(
-                early_hits=sum(flags[:90]),
-                late_hits=sum(flags[90:]),
-                p_adjusted=min(1, test["p"] * 12),
+                samples=len(flags),
+                early_hits=sum(flags[:cut]),
+                late_hits=sum(flags[cut:]),
+                p_adjusted=min(1, test["p"] * 16),
                 gap_pp=test["gap_pp"],
             )
+            if name == "storyboard":
+                entry["events"] = (
+                    rows.loc[rows.model == name, "event"].value_counts().to_dict()
+                )
+                entry["paired_1h"] = (
+                    rows[(rows.model == "1h") & rows["at"].isin(valid.index)]
+                    .mean(numeric_only=True)
+                    .drop(["at", "hours"])
+                    .to_dict()
+                )
         result[str(h)] = stats
     return result
 
@@ -63,7 +79,7 @@ if __name__ == "__main__":
         samples=180,
         first_ms=int(scores.at[0, "at"]),
         last_ms=int(scores.iloc[-1]["at"]),
-        input_sha256=hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(),
+        input_sha256=hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest(),
         stats=summary(scores),
     )
     with open(sys.argv[3], "w") as fp:
