@@ -281,7 +281,14 @@ def attach(report, client, now):
                 )
             )
         report["scenario_scores"] = clean(scored)
-        msg = f"BTC · {kst(at)} KST · 24/48시간 후보 비교 전용 · 기존 판단 유지 · 만기 검증 {len(scored)}건"
+        from locked_paths import build, render
+
+        lock = build(current, d.tail(HISTORY), history)
+        msg = (
+            f"BTC · {kst(at)} KST · 분석 차트 · 만기 검증 {len(scored)}건\n\n"
+            + render(lock)
+        )
+        report["locked_paths"] = lock
     except Exception as exc:  # noqa: BLE001 - isolate optional research
         msg = "시나리오 비교 불가 · " + type(exc).__name__
         report["scenario_error"] = msg

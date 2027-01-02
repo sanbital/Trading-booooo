@@ -98,12 +98,14 @@ Deno.serve(async req=>{
    const at=body.at
    if(!Number.isSafeInteger(at)||at%3600000!==0||at>Date.now()||at<Date.now()-7200000)return out({},400)
    if(body.op==='scenario_picks'){
-    const [saved,due]=await Promise.all([
+    const [locks,trials,saved,due]=await Promise.all([
+     db('precision_locked_paths?select=selection&anchor_ms=lte.'+at+'&order=anchor_ms.desc&limit=1'),
+     db('precision_path_trials?select=anchor_ms,hours,hits&until_ms=lte.'+at+'&order=anchor_ms.desc,hours.asc&limit=1000'),
      db('precision_scenario_forecasts?select=forecast&anchor_ms=eq.'+at),
      db('precision_scenario_pending?select=run_id,hours,forecast&until_ms=lte.'+at+
       '&anchor_ms=gte.'+(at-20999*3600000)+'&order=until_ms.asc,run_id.asc&limit=8')
     ])
-    return out({current:saved[0]?.forecast??null,due})
+    return out({current:saved[0]?.forecast??null,due,locks,trials})
    }
    if(body.op==='fractal100'){
     return out(await db('precision_fractal100?select=anchor_ms,run_id,analysis&anchor_ms=lte.'+at+
