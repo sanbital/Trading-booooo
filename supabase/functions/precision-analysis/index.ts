@@ -94,9 +94,17 @@ Deno.serve(async req=>{
      '&market=eq.'+encodeURIComponent(market)+'&id=gt.'+cursor+'&saved_ms=gte.'+(until-9000*hour)+
      '&saved_ms=lte.'+(until-120*hour)+'&order=id.asc&limit=100'))
   }
-  if(['hourly_baseline','route_previous','fractal100'].includes(body.op)){
+  if(['hourly_baseline','route_previous','fractal100','scenario_picks'].includes(body.op)){
    const at=body.at
    if(!Number.isSafeInteger(at)||at%3600000!==0||at>Date.now()||at<Date.now()-7200000)return out({},400)
+   if(body.op==='scenario_picks'){
+    const [saved,due]=await Promise.all([
+     db('precision_scenario_forecasts?select=forecast&anchor_ms=eq.'+at),
+     db('precision_scenario_pending?select=run_id,hours,forecast&until_ms=lte.'+at+
+      '&anchor_ms=gte.'+(at-20999*3600000)+'&order=until_ms.asc,run_id.asc&limit=8')
+    ])
+    return out({current:saved[0]?.forecast??null,due})
+   }
    if(body.op==='fractal100'){
     return out(await db('precision_fractal100?select=anchor_ms,run_id,analysis&anchor_ms=lte.'+at+
      '&order=anchor_ms.desc&limit=1'))

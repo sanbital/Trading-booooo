@@ -14,7 +14,7 @@ N = P["bars"]
 HISTORY = 21000
 
 
-def sample(d, at, f):
+def frame_distances(d, at, f):
     # Align with Binance UTC boundaries, dropping the unfinished higher candle.
     lag = (at // HOUR) % f
     end = len(d) - lag
@@ -45,12 +45,23 @@ def sample(d, at, f):
         ]
     )
     dist = np.sqrt(np.mean((x - x[0]) ** 2, axis=1))
+    return b, idx, scale, dist
+
+
+def lock_days(dist, eligible=None):
     ranked = np.argsort(dist, kind="stable")
 
     def choose(recent, cap):
         chosen = []
         for i in ranked:
-            if i < 2 or i == 91 or (i <= 90) != recent or dist[i] > 1.75:
+            if eligible is not None and not eligible[i]:
+                continue
+            if (
+                i < 2
+                or i == 91
+                or (i <= 90) != recent
+                or (eligible is None and dist[i] > 1.75)
+            ):
                 continue
             if all(abs(i - k) >= 2 for k in chosen):
                 chosen.append(int(i))
@@ -61,7 +72,13 @@ def sample(d, at, f):
     train, recent = choose(False, 70), choose(True, 30)
     if len(train) < 30 or len(recent) < 10:
         raise ValueError("insufficient matches")
-    locked = train + recent
+    return train + recent, len(train)
+
+
+def sample(d, at, f):
+    b, _, scale, dist = frame_distances(d, at, f)
+    locked, split = lock_days(dist)
+    hourly = len(d) - 1 - np.arange(P["days"] + 1) * 24
     i = hourly[locked]
     price = d.c.to_numpy()
     paths = (
@@ -69,7 +86,7 @@ def sample(d, at, f):
         * scale[0]
         / scale[locked, None]
     )
-    return b.tail(N).reset_index(drop=True), locked, len(train), paths
+    return b.tail(N).reset_index(drop=True), locked, split, paths
 
 
 def cluster(paths, split):

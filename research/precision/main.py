@@ -394,6 +394,8 @@ if __name__ == "__main__":
         if any(c["market"] == "b:BTC" for c in report["candidates"]):
             from fractal100 import attach as attach_100
             attach_100(report, client, now)
+            from scenario_picks import attach as attach_scenarios
+            attach_scenarios(report, client, now)
     receipt = client.post(op="store", report=report)
     if "candle_route_error" in report:
         raise RuntimeError("BTC historical route unavailable")
