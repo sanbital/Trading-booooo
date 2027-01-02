@@ -85,12 +85,18 @@ class Scenarios(unittest.TestCase):
     def test_reuse_and_maturity(self):
         client = Mock()
         client.bars.return_value = self.data
-        client.post.return_value = dict(current=self.frozen, due=[])
+        client.post.return_value = dict(
+            current=self.frozen, due=[], locks=[], trials=[]
+        )
         report = dict(recommendations=[])
         attach(report, client, self.at + 1)
         self.assertEqual(report["scenario_picks"], self.frozen)
+        self.assertIn("locked_paths", report)
         client.post.return_value = dict(
-            current=None, due=[dict(run_id="first", hours=48, forecast=self.frozen)]
+            current=None,
+            locks=[],
+            trials=[],
+            due=[dict(run_id="first", hours=48, forecast=self.frozen)],
         )
         attach(report, client, self.at + 48 * HOUR)
         self.assertEqual(report["scenario_scores"][0]["origin"], "first")

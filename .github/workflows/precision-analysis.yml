@@ -49,4 +49,12 @@ jobs:
           FUTURES_ONLY: ${{ inputs.futures_only }}
           RECHECK_RUN: ${{ inputs.recheck_run }}
           FOCUS: ${{ inputs.focus }}
+          BTC_CHART_DIR: ${{ runner.temp }}/btc-charts
         run: python3 -u main.py
+      - name: Archive selected BTC charts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: btc-selected-charts
+          path: ${{ runner.temp }}/btc-charts/*.html
+          if-no-files-found: ignore
+          retention-days: 7

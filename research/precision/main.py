@@ -397,6 +397,16 @@ if __name__ == "__main__":
             from scenario_picks import attach as attach_scenarios
             attach_scenarios(report, client, now)
     receipt = client.post(op="store", report=report)
+    if "scenario_error" in report:
+        raise RuntimeError("BTC chart selection unavailable")
+    if "locked_paths" in report:
+        from locked_chart import export
+        lock = report["locked_paths"]
+        saved = client.post(op="scenario_picks",at=lock["at"])["locks"]
+        if not saved or saved[0]["selection"] != lock:
+            raise RuntimeError("BTC selection archive mismatch")
+        if os.getenv("BTC_CHART_DIR"):
+            export(lock,os.environ["BTC_CHART_DIR"])
     if "candle_route_error" in report:
         raise RuntimeError("BTC historical route unavailable")
     print(
