@@ -1,8 +1,10 @@
 """Read-only BTC scenario challengers. Match all frames at the same historical hour."""
 
 import numpy as np
-from client import clean, HOUR, kst
-from fractal100 import P, HISTORY, frame_distances, lock_days, cluster, replay
+
+import storyboard
+from client import HOUR, clean, kst
+from fractal100 import HISTORY, P, cluster, frame_distances, lock_days, replay
 
 RULE = "btc-scenario-picks-1"
 HORIZONS = (24, 48)
@@ -69,11 +71,13 @@ def peers(d, at):
     blocks = {k: [] for k in BLOCKS}
     scales = []
     shapes = []
+    story = []
     for name, f in P["frames"].items():
         b, idx, scale, dist = frame_distances(d, at, f)
         days, split = lock_days(dist)
         base[name] = (days, split, scale)
         shapes.append(dist)
+        story.append(storyboard.match_distance(b, idx, dist))
         scales.append(scale)
         for k, cols in features(b, idx).items():
             blocks[k].append(distance(cols))
@@ -83,6 +87,7 @@ def peers(d, at):
     scale = np.exp(np.mean(np.log(scales), axis=0))
     variants = dict(
         joint=shape,
+        storyboard=np.mean(story, axis=0),
         **{k: shape + v for k, v in extra.items()},
         combined=shape + np.mean(list(extra.values()), axis=0),
     )
@@ -93,7 +98,7 @@ def peers(d, at):
 
 
 def paths_for(data, locked):
-    days, split, scale = locked
+    days, _, scale = locked
     i = len(data) - 1 - np.array(days) * 24
     if min(i) < 0 or max(i) + 48 >= len(data):
         raise ValueError("outcome leakage")
@@ -132,7 +137,34 @@ def forecast(d, at, models=None):
     )
     atr = float(tr.mean())
     matches = peers(d, at)
+    story = None
+    if not models or {"storyboard", "seasonal"}.intersection(models):
+        locked = matches.pop("storyboard")
+        days, split, _ = locked
+        price = data[-1, 2]
+        ctx = storyboard.context(d.tail(100).reset_index(drop=True), price, atr)
+        paths = paths_for(data, locked)
+        story = dict(version=storyboard.VERSION, context=ctx)
+        for h in HORIZONS:
+            sub = paths[:, :h]
+            p = storyboard.plan(sub[:split], days[:split], price, atr, ctx)
+            if p["status"] == "issued":
+                p["touch"] = np.bincount(first_touch(sub[:10], price, atr), minlength=4)
+                p["recent"] = [storyboard.events(x, p) for x in sub[split:]]
+            story[str(h)] = p
     result = {}
+    if not models or "seasonal" in models:
+        days, split, _ = locked
+        adjusted = storyboard.seasonal_paths(data, days, paths)
+        result["seasonal"] = dict(days=days, split=split)
+        for h in HORIZONS:
+            sub = adjusted[:, :h]
+            idx = storyboard.consensus(sub[:split], atr)
+            result["seasonal"][str(h)] = dict(
+                day=days[idx],
+                hlc=sub[idx],
+                touch=np.bincount(first_touch(sub[:split], price, atr), minlength=4),
+            )
     for name, locked in matches.items():
         if models and name not in models:
             continue
@@ -154,7 +186,13 @@ def forecast(d, at, models=None):
                 group_recent=g["recent"],
             )
     return dict(
-        rule=RULE, at=at, price=data[-1, 2], atr=atr, models=result, manual_only=True
+        rule=RULE,
+        at=at,
+        price=data[-1, 2],
+        atr=atr,
+        models=result,
+        storyboard=story,
+        manual_only=True,
     )
 
 
@@ -200,11 +238,17 @@ def evaluate(frozen, d, h):
     real = rows[["h", "l", "c"]].to_numpy()
     actual = int(first_touch(real[None], frozen["price"], frozen["atr"])[0])
     result = {}
-    for k, v in frozen["models"].items():
+    models = dict(frozen["models"])
+    story = frozen.get("storyboard")
+    if story and story[str(h)]["status"] == "issued":
+        models["storyboard"] = story
+    for k, v in models.items():
         guess = v[str(h)]
         metrics = score(np.asarray(guess["hlc"]), real, frozen["price"])
         prob = np.array(guess["touch"]) / sum(guess["touch"])
         metrics["touch_brier"] = np.sum((prob - np.eye(4)[actual]) ** 2)
+        if k == "storyboard":
+            metrics["event"] = storyboard.events(real, guess)
         result[k] = metrics
     return result
 
@@ -215,7 +259,7 @@ def attach(report, client, now):
     try:
         history = client.post(op="scenario_picks", at=at)
         if not isinstance(history, dict) or not isinstance(history.get("due"), list):
-            raise ValueError("invalid history")
+            raise TypeError("invalid history")
         d = client.bars("b", "BTC", "1h", HISTORY, now)
         current = history["current"]
         if current is None:
@@ -238,7 +282,7 @@ def attach(report, client, now):
             )
         report["scenario_scores"] = clean(scored)
         msg = f"BTC · {kst(at)} KST · 24/48시간 후보 비교 전용 · 기존 판단 유지 · 만기 검증 {len(scored)}건"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate optional research
         msg = "시나리오 비교 불가 · " + type(exc).__name__
         report["scenario_error"] = msg
         print(msg, flush=True)

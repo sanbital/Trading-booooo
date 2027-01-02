@@ -224,3 +224,12 @@ python benchmark_picks.py btc.csv scores.csv picks_results.json
 select origin, hours, scores from public.precision_scenario_scores
 order by origin desc limit 10;
 ```
+
+### storyboard-1
+
+공개된 [Price Storyboard](https://kr.tradingview.com/script/AwwqdqBP-Price-Storyboard-Scenarios-from-Similar-Pasts-SoberLine/), [Fibonacci Time-Price](https://kr.tradingview.com/script/zfHBZkxa-Fibonacci-Time-Price-Confluence-Engine/), [Market Analog Projection](https://kr.tradingview.com/script/Oiqn1Zrk-Market-Analog-Projection-AxeAlgo/) 및 [Similar Past Charts](https://kr.tradingview.com/script/iAHNfPH3-Similar-Past-Charts-measured-Signal-Pilot/) 설명에서 착안했다. 기존 세 프레임의 적격 조건을 통과한 시점에 가격 거리 65%, 로그 거래량과 상대 진폭의 표준화 거리 각 20%, 15%를 적용한다.
+
+- storyboard는 상위 학습 10건 중 최대 종가 변위 방향 7건 이상 일치, 그 방향 중앙 변위 0.8 ATR 이상을 요구한다. 최대 변위 전 반대쪽 종가 극점이 중심 ±0.45 ATR, ±2시간에 3건 이상 모여야 한다. 후보 자신도 구간과 목표 순서·시각을 충족해야 한다. 군집 수 동률은 1시간봉 엘리엇 극점·피보나치·거래량 추정 매물대·추세선·스윙 중첩, 최근 최대 8개 완료 스윙의 시간비(0.618/1/1.618, ±2시간), 크기(±0.45 ATR), 원래 순위로 정한다. 두 봉으로 확인한 종가 극점을 사용한다.
+- 중심 ±0.12 ATR 첫 접촉과 이후 목표 접촉을 각각 ±2시간에 평가한다. 무효 종가(중심에서 반대쪽 0.72 ATR)를 우선한다. untimed는 순서만 성공, unordered는 목표 선도달 또는 동일 봉, expired는 기한 만료다.
+- seasonal은 최근 90일을 제외한 직전 100주의 요일·시각별 로그 고저폭 중앙값 비율(0.5~2)로 각 시간 변화를 보정한다. 학습 사례 사이의 종가 평균 절대차/ATR, 고저 시차 합/기한, 순서 오류(같은 봉 포함)의 합이 평균적으로 가장 작은 실제 사례를 택한다.
+- 재현 명령은 python benchmark_picks.py btc.csv scores.csv storyboard_results.json 이다. 기존 데이터 재사용으로 탐색 결과에 해당한다. 전체 경로 검정은 8후보 × 2기한으로 보정한다. 조건부 후보의 분모는 생성 시점으로 제한하고 전체 시점 대비 생성 수도 보고한다. 기존 저장분은 소급 생성하지 않는다.
